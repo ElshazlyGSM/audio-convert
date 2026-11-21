@@ -61,4 +61,9 @@ clipcraft_keygen.py
 *مولد_المفاتيح*
 *.log
 
+# Scratch scripts & temporary frames
+scratch/
+rec2_audio.wav
+
+
 

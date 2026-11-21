@@ -43,7 +43,7 @@ import time
 import tkinter as tk
 from io import BytesIO
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import colorchooser, filedialog, font as tkfont, messagebox, ttk
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -837,6 +837,7 @@ from video_studio.branding import (
     BANNER_BG_COLORS,
     BANNER_TEXT_COLORS,
     AVAILABLE_FONTS,
+    AVAILABLE_FONT_NAMES,
     render_text_card_pil,
 )
 from video_studio.icons_library import (
@@ -890,6 +891,7 @@ from ui_modules import (
     SilenceWorkflowMixin,
     SubtitlesMixin,
 )
+from ui_modules.bidi_text import BidiCanvasText
 
 
 class SongCoverApp(
@@ -1155,7 +1157,7 @@ class SongCoverApp(
         self.fast_preview = FastVideoPreviewProvider()
         self.nle_playhead_sec = 0.0
         self.active_playback_clip_idx = 0
-        self.studio_live_preview_mode = True
+        self.studio_live_preview_mode = False
         self._preview_decode_busy = False
 
         # Player Studio Canvas, Render Cache & Dynamic Context-Sensitive Inspector State
@@ -1197,6 +1199,9 @@ class SongCoverApp(
         self._refresh_youtube_details()
         self._update_run_state()
         self.protocol("WM_DELETE_WINDOW", self.close_app)
+        self.bind("<Configure>", self._on_root_window_configure, add="+")
+        self.bind("<Unmap>", self._on_root_window_unmap, add="+")
+        self.bind("<Map>", self._on_root_window_map, add="+")
         self.after(100, self._drain_messages)
         self.after(350, self._check_and_prompt_crash_recovery)
         self.after(450, self._check_and_enforce_license)
@@ -1210,6 +1215,21 @@ class SongCoverApp(
 
         # Pre-warm VLC instance in background thread for instantaneous hardware video/audio playback
         threading.Thread(target=self._prewarm_vlc, daemon=True).start()
+
+    def _on_root_window_configure(self, event=None):
+        if event is not None and getattr(event, "widget", None) == self:
+            if hasattr(self, "_sync_playback_overlay_geometry") and hasattr(self, "_is_playing") and self._is_playing():
+                self._sync_playback_overlay_geometry()
+
+    def _on_root_window_unmap(self, event=None):
+        if event is not None and getattr(event, "widget", None) == self:
+            if hasattr(self, "_hide_playback_overlay"):
+                self._hide_playback_overlay()
+
+    def _on_root_window_map(self, event=None):
+        if event is not None and getattr(event, "widget", None) == self:
+            if hasattr(self, "_show_playback_overlay") and hasattr(self, "_is_playing") and self._is_playing():
+                self._show_playback_overlay()
 
     def _prewarm_vlc(self):
         try:
@@ -1225,10 +1245,11 @@ class SongCoverApp(
                     "--no-keyboard-events",
                     "--avcodec-hw=any",
                     "--avcodec-threads=0",
-                    "--file-caching=300",
-                    "--network-caching=300",
-                    "--disc-caching=300",
-                    "--live-caching=300",
+                    "--no-input-fast-seek",
+                    "--file-caching=100",
+                    "--network-caching=150",
+                    "--disc-caching=100",
+                    "--live-caching=100",
                 )
             if self.media_player is None and self.vlc_instance:
                 self.media_player = self.vlc_instance.media_player_new()
@@ -1658,6 +1679,106 @@ class SongCoverApp(
         except Exception:
             pass
 
+        # Register global click-to-jump and drag for all ttk.Scale widgets across the entire app
+        try:
+            self.bind_class("TScale", "<Button-1>", self._handle_global_scale_jump)
+            self.bind_class("TScale", "<B1-Motion>", self._handle_global_scale_jump)
+        except Exception:
+            pass
+
+        # Register global Ctrl+A handler for all Text and Entry widgets (supports English & Arabic keyboard layouts)
+        try:
+            def _global_ctrl_a(event):
+                kc = getattr(event, "keycode", 0)
+                ks = (event.keysym or "").lower()
+                if kc == 65 or ks in ("a", "arabic_sheen", "sheen", "\u0634"):
+                    w = event.widget
+                    if isinstance(w, tk.Text):
+                        w.tag_add("sel", "1.0", "end")
+                        w.mark_set("insert", "end")
+                        return "break"
+                    elif hasattr(w, "selection_range"):
+                        w.selection_range(0, "end")
+                        w.icursor("end")
+                        return "break"
+
+            self.bind_class("Text", "<Control-KeyPress>", _global_ctrl_a)
+            self.bind_class("Entry", "<Control-KeyPress>", _global_ctrl_a)
+            self.bind_class("TEntry", "<Control-KeyPress>", _global_ctrl_a)
+        except Exception:
+            pass
+
+    def _enable_scale_jump(self, scale: ttk.Scale, enable_wheel: bool = False) -> ttk.Scale:
+        """
+        Enables instant click-to-jump, smooth dragging, and optional mouse wheel control on ttk.Scale sliders.
+        Standard ttk.Scale only increments by 1 unit on trough click; this ensures
+        the thumb jumps directly to the mouse coordinate and tracks mouse drag.
+        """
+        def _jump_and_drag(event):
+            try:
+                if "disabled" in scale.state():
+                    return "break"
+                v_from = float(scale.cget("from"))
+                v_to = float(scale.cget("to"))
+                is_vert = str(scale.cget("orient")) == "vertical"
+                if is_vert:
+                    dim = float(scale.winfo_height())
+                    coord = float(event.y)
+                else:
+                    dim = float(scale.winfo_width())
+                    coord = float(event.x)
+                frac = max(0.0, min(1.0, coord / dim)) if dim > 1.0 else 0.0
+                val = v_from + frac * (v_to - v_from)
+                scale.set(val)
+                return "break"
+            except Exception:
+                pass
+
+        scale.bind("<Button-1>", _jump_and_drag, add=False)
+        scale.bind("<B1-Motion>", _jump_and_drag, add=False)
+
+        if enable_wheel:
+            def _on_wheel(event):
+                try:
+                    if "disabled" in scale.state():
+                        return "break"
+                    v_from = float(scale.cget("from"))
+                    v_to = float(scale.cget("to"))
+                    lo, hi = min(v_from, v_to), max(v_from, v_to)
+                    step = max(1.0, (hi - lo) * 0.05)
+                    delta_step = step if event.delta > 0 else -step
+                    new_val = max(lo, min(hi, float(scale.get()) + delta_step))
+                    scale.set(new_val)
+                    return "break"
+                except Exception:
+                    pass
+            scale.bind("<MouseWheel>", _on_wheel, add=False)
+
+        return scale
+
+    def _handle_global_scale_jump(self, event):
+        widget = event.widget
+        if not isinstance(widget, ttk.Scale):
+            return
+        try:
+            if "disabled" in widget.state():
+                return "break"
+            v_from = float(widget.cget("from"))
+            v_to = float(widget.cget("to"))
+            is_vert = str(widget.cget("orient")) == "vertical"
+            if is_vert:
+                dim = float(widget.winfo_height())
+                coord = float(event.y)
+            else:
+                dim = float(widget.winfo_width())
+                coord = float(event.x)
+            frac = max(0.0, min(1.0, coord / dim)) if dim > 1.0 else 0.0
+            val = v_from + frac * (v_to - v_from)
+            widget.set(val)
+            return "break"
+        except Exception:
+            pass
+
     def _dialog_dir(self, path):
         path = Path(path or APP_DIR)
         if path.is_file():
@@ -1901,14 +2022,23 @@ class SongCoverApp(
             add="+",
         )
 
-        # Keyboard Shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O, F12, Escape, F11)
+        # Keyboard Shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O, F12, Escape, F11, Ctrl+F)
         self.bind("<Control-s>", lambda e: self._handle_save_project_event(e), add="+")
         self.bind("<Control-S>", lambda e: self._handle_save_project_event(e, save_as=True), add="+")
         self.bind("<Control-o>", lambda e: self._handle_open_project_event(e), add="+")
         self.bind("<Control-O>", lambda e: self._handle_open_project_event(e), add="+")
         self.bind("<F12>", lambda _e: self.capture_current_frame_snapshot(), add="+")
         self.bind("<Escape>", lambda _e: self._handle_app_escape(), add="+")
-        self.bind("<F11>", lambda _e: self.toggle_app_fullscreen(), add="+")
+        self.bind("<F11>", lambda _e: self.toggle_video_size(), add="+")
+
+        def _handle_ctrl_f(event):
+            kc = getattr(event, "keycode", 0)
+            ks = (event.keysym or "").lower()
+            if kc == 70 or ks in ("f", "arabic_beh", "beh", "\u0628"):
+                self.toggle_video_size()
+                return "break"
+
+        self.bind("<Control-KeyPress>", _handle_ctrl_f, add="+")
         self.bind("<Map>", self._on_window_map, add="+")
 
         # ------------------ Row 3: Bottom Panel (Progress & Log) ------------------
@@ -2203,17 +2333,29 @@ class SongCoverApp(
             showhandle=True,
             handlesize=10,
             handlepad=12,
+            sashcursor="arrow",
         )
         self.nle_v_paned.grid(row=0, column=0, sticky="nsew")
 
-        top_workspace = ttk.Frame(self.nle_v_paned)
-        top_workspace.columnconfigure(0, weight=8)
-        top_workspace.columnconfigure(1, weight=3, minsize=350)
-        top_workspace.rowconfigure(0, weight=1)
+        # Horizontal Resizable PanedWindow: Left (Cinema Viewer Stage) | Right (DaVinci Context Inspector)
+        self.top_h_paned = tk.PanedWindow(
+            self.nle_v_paned,
+            orient="horizontal",
+            sashwidth=8,
+            sashrelief="raised",
+            sashpad=1,
+            bg="#384152",
+            bd=1,
+            opaqueresize=True,
+            showhandle=True,
+            handlesize=10,
+            handlepad=12,
+            sashcursor="arrow",
+        )
+        top_workspace = self.top_h_paned
 
         # ---------------- Left Column: DaVinci Cinema Viewer Stage ----------------
-        player_panel = ttk.LabelFrame(top_workspace, padding=(5, 4, 5, 4))
-        player_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        player_panel = ttk.LabelFrame(self.top_h_paned, padding=(5, 4, 5, 4), cursor="arrow")
         player_panel.columnconfigure(0, weight=1)
         player_panel.rowconfigure(1, weight=1)
         self.i18n_widgets["media_player_group"] = player_panel
@@ -2279,6 +2421,15 @@ class SongCoverApp(
 
         viewer_topbar.columnconfigure(6, weight=1)
 
+        self.btn_toggle_paned = ttk.Button(
+            viewer_topbar,
+            text="↔️ لوحة متوازنة" if is_ar else "↔️ Split View",
+            command=self._toggle_inspector_width,
+            style="Player.TButton",
+        )
+        self.btn_toggle_paned.grid(row=0, column=7, padx=(2, 2))
+        add_tooltip(self.btn_toggle_paned, "تبديل عرض لوحة الإعدادات والمفتش للاستفادة من المساحة السوداء الشاغرة", "Toggle Inspector Panel Width", app=self)
+
         self.studio_toggle_btn = ttk.Button(
             viewer_topbar,
             text=("🎨 استوديو المونتاج" if is_ar else "🎨 Studio Preview"),
@@ -2294,7 +2445,7 @@ class SongCoverApp(
         self.video_surface.bind("<Double-Button-1>", lambda _e: None)
         self.video_surface.grid_remove()
 
-        self.player_studio_canvas = tk.Canvas(player_panel, bg="#090c12", highlightthickness=0)
+        self.player_studio_canvas = tk.Canvas(player_panel, bg="#090c12", highlightthickness=0, takefocus=1)
         self.player_studio_canvas.grid(row=1, column=0, sticky="nsew")
         self.player_studio_canvas.bind("<Configure>", lambda _e: self._render_player_studio_canvas())
         self.player_studio_canvas.bind("<ButtonPress-1>", self._on_player_canvas_press)
@@ -2321,6 +2472,7 @@ class SongCoverApp(
         )
         self.timeline_scale.grid(row=0, column=1, padx=(6, 0), sticky="ew")
         self.timeline_scale.bind("<ButtonPress-1>", self._timeline_press)
+        self.timeline_scale.bind("<B1-Motion>", self._timeline_motion)
         self.timeline_scale.bind("<ButtonRelease-1>", self._timeline_release)
         ttk.Label(player_timeline_row, textvariable=self.timeline_text_var, font=("Consolas", 9, "bold")).grid(
             row=0, column=2, padx=(6, 0), sticky="e"
@@ -2328,7 +2480,7 @@ class SongCoverApp(
 
         # Keep compact silence/trim mini-indicator bar for quick reference
         self.player_visual_timeline = tk.Canvas(
-            player_panel, height=8, bg="#161b22", highlightthickness=0, cursor="hand2"
+            player_panel, height=8, bg="#161b22", highlightthickness=0, cursor="arrow"
         )
         self.player_visual_timeline.grid(row=3, column=0, sticky="ew", pady=(0, 2))
         self.player_visual_timeline.bind("<Configure>", lambda _e: self._draw_player_visual_timeline())
@@ -2337,58 +2489,67 @@ class SongCoverApp(
         self.player_visual_timeline.bind("<ButtonRelease-1>", self._on_player_visual_timeline_release)
 
         # Transport Controls Toolbar
-        media_controls = ttk.Frame(player_panel)
-        media_controls.grid(row=4, column=0, sticky="ew", pady=(1, 0))
-        media_controls.columnconfigure(17, weight=1)
+        media_controls = ttk.Frame(player_panel, cursor="arrow")
+        media_controls.grid(row=4, column=0, sticky="ew", pady=(2, 6))
+        media_controls.columnconfigure(19, weight=1)
 
-        self.play_button = ttk.Button(media_controls, text="▶", command=self.toggle_play_pause, style="PrimaryPlayer.TButton", width=4)
-        self.play_button.grid(row=0, column=0, sticky="w")
-        add_tooltip(self.play_button, "تشغيل / إيقاف المعاينة مؤقتاً (المسافة Space)", "Play / Pause (Space)", app=self)
+        self.btn_speed_down = ttk.Button(media_controls, text="⏪ A", command=lambda: self.adjust_playback_speed_step(-1), style="Player.TButton", width=5)
+        self.btn_speed_down.grid(row=0, column=0, sticky="w")
+        add_tooltip(self.btn_speed_down, "تقليل سرعة التشغيل (A / ش)", "Slow Down Playback (A)", app=self)
+
+        self.play_button = ttk.Button(media_controls, text="▶ S", command=self.toggle_play_pause, style="PrimaryPlayer.TButton", width=5)
+        self.play_button.grid(row=0, column=1, padx=(2, 0), sticky="w")
+        add_tooltip(self.play_button, "تشغيل / إيقاف مؤقت (S / س / المسافة)", "Play / Pause (S / Space)", app=self)
+
+        self.btn_speed_up = ttk.Button(media_controls, text="⏩ D", command=lambda: self.adjust_playback_speed_step(1), style="Player.TButton", width=5)
+        self.btn_speed_up.grid(row=0, column=2, padx=(2, 0), sticky="w")
+        add_tooltip(self.btn_speed_up, "زيادة سرعة التشغيل (D / ي)", "Speed Up Playback (D)", app=self)
+
         self.pause_button = ttk.Button(media_controls, command=self.pause_playback, style="Player.TButton", width=3)
         self.stop_button = ttk.Button(media_controls, command=self.stop_playback, style="Player.TButton", width=3)
-        self.stop_button.grid(row=0, column=1, padx=(3, 0), sticky="w")
+        self.stop_button.grid(row=0, column=3, padx=(3, 0), sticky="w")
         add_tooltip(self.stop_button, "إيقاف التشغيل والعودة لنقطة البداية", "Stop Playback", app=self)
-        ttk.Separator(media_controls, orient="vertical").grid(row=0, column=2, padx=5, sticky="ns")
+        ttk.Separator(media_controls, orient="vertical").grid(row=0, column=4, padx=5, sticky="ns")
         self.previous_button = ttk.Button(media_controls, command=self.seek_to_start, style="Player.TButton", width=3)
-        self.previous_button.grid(row=0, column=3, sticky="w")
+        self.previous_button.grid(row=0, column=5, sticky="w")
         add_tooltip(self.previous_button, "القفز إلى بداية الفيديو (Home)", "Seek to Start (Home)", app=self)
         self.back_button = ttk.Button(media_controls, command=lambda: self.seek_relative(-5), style="Player.TButton", width=4)
-        self.back_button.grid(row=0, column=4, padx=(2, 0), sticky="w")
+        self.back_button.grid(row=0, column=6, padx=(2, 0), sticky="w")
         add_tooltip(self.back_button, "تقديم 5 ثوانٍ للخلف (السهم الأيسر ←)", "Seek 5s Backward (Left Arrow)", app=self)
         self.forward_button = ttk.Button(media_controls, command=lambda: self.seek_relative(5), style="Player.TButton", width=4)
-        self.forward_button.grid(row=0, column=5, padx=(2, 0), sticky="w")
+        self.forward_button.grid(row=0, column=7, padx=(2, 0), sticky="w")
         add_tooltip(self.forward_button, "تقديم 5 ثوانٍ للأمام (السهم الأيمن →)", "Seek 5s Forward (Right Arrow)", app=self)
         self.next_button = ttk.Button(media_controls, command=self.seek_to_end, style="Player.TButton", width=3)
-        self.next_button.grid(row=0, column=6, padx=(2, 0), sticky="w")
+        self.next_button.grid(row=0, column=8, padx=(2, 0), sticky="w")
         add_tooltip(self.next_button, "القفز إلى نهاية الفيديو (End)", "Seek to End (End)", app=self)
-        ttk.Separator(media_controls, orient="vertical").grid(row=0, column=7, padx=5, sticky="ns")
+        ttk.Separator(media_controls, orient="vertical").grid(row=0, column=9, padx=5, sticky="ns")
         self.expand_video_button = ttk.Button(media_controls, text="⛶ تكبير" if is_ar else "⛶ Full", command=self.toggle_video_size, style="Player.TButton", width=7)
-        self.expand_video_button.grid(row=0, column=8, sticky="w")
-        add_tooltip(self.expand_video_button, "تكبير المعاينة لشاشة السينما الكاملة (F11)", "Cinema Fullscreen Preview (F11)", app=self)
+        self.expand_video_button.grid(row=0, column=10, sticky="w")
+        add_tooltip(self.expand_video_button, "تكبير المعاينة لشاشة السينما الكاملة (Ctrl+F)", "Cinema Fullscreen Preview (Ctrl+F)", app=self)
         self.snapshot_button = ttk.Button(
             media_controls,
             text=self.text("snapshot_btn"),
             command=self.capture_current_frame_snapshot,
             style="Player.TButton",
         )
-        self.snapshot_button.grid(row=0, column=10, padx=(3, 0), sticky="w")
+        self.snapshot_button.grid(row=0, column=11, padx=(3, 0), sticky="w")
         add_tooltip(self.snapshot_button, "التقاط صورة بجودة فائقة للإطار الحالي وحفظها (F12)", "Capture High-Res Frame Snapshot (F12)", app=self)
-        ttk.Separator(media_controls, orient="vertical").grid(row=0, column=11, padx=5, sticky="ns")
+        ttk.Separator(media_controls, orient="vertical").grid(row=0, column=12, padx=5, sticky="ns")
         self.i18n_widgets["speed_label"] = ttk.Label(media_controls)
-        self.i18n_widgets["speed_label"].grid(row=0, column=12, sticky="w")
+        self.i18n_widgets["speed_label"].grid(row=0, column=13, sticky="w")
         self.speed_combo = ttk.Combobox(
             media_controls,
             textvariable=self.speed_var,
-            values=("0.50x", "0.75x", "1.00x", "1.25x", "1.50x", "1.75x", "2.00x"),
+            values=("0.25x", "0.50x", "0.75x", "1.00x", "1.25x", "1.50x", "1.75x", "2.00x", "2.50x", "3.00x"),
             state="readonly",
             width=6,
         )
-        self.speed_combo.grid(row=0, column=13, padx=(3, 0), sticky="w")
+        self.speed_combo.grid(row=0, column=14, padx=(3, 0), sticky="w")
         self.speed_combo.bind("<<ComboboxSelected>>", self._speed_changed)
         add_tooltip(self.speed_combo, "تغيير سرعة معاينة الفيديو", "Playback Speed", app=self)
-        ttk.Separator(media_controls, orient="vertical").grid(row=0, column=14, padx=5, sticky="ns")
+        ttk.Separator(media_controls, orient="vertical").grid(row=0, column=15, padx=5, sticky="ns")
         self.i18n_widgets["volume_label"] = ttk.Label(media_controls)
-        self.i18n_widgets["volume_label"].grid(row=0, column=15, sticky="e")
+        self.i18n_widgets["volume_label"].grid(row=0, column=16, sticky="e")
         self.volume_scale = ttk.Scale(
             media_controls,
             variable=self.volume_var,
@@ -2399,10 +2560,10 @@ class SongCoverApp(
         )
         self.volume_scale.grid(row=0, column=17, padx=(4, 0), sticky="ew")
         add_tooltip(self.volume_scale, "التحكم في مستوى صوت المعاينة", "Playback Volume", app=self)
+        self._enable_scale_jump(self.volume_scale, enable_wheel=True)
 
         # ---------------- Right Column: Dynamic Context-Sensitive Inspector + Modular Export ----------------
-        inspector_panel = ttk.Frame(top_workspace)
-        inspector_panel.grid(row=0, column=1, sticky="nsew")
+        inspector_panel = ttk.Frame(self.top_h_paned)
         inspector_panel.columnconfigure(0, weight=1)
         inspector_panel.rowconfigure(2, weight=1)
         self.inspector_panel = inspector_panel
@@ -2520,17 +2681,18 @@ class SongCoverApp(
         self.btn_ctx_subs.grid(row=0, column=5, sticky="ew", padx=(1, 0))
         add_tooltip(self.btn_ctx_subs, "التفريغ الصوتي التلقائي بالذكاء الاصطناعي وإنشاء الترجمة والكتابة على الفيديو", "AI Transcription & Subtitles", app=self)
 
-        # Row 2: Single Dynamic Context-Sensitive Inspector Host (Clean, static layout without scrolling)
+        # Row 2: Single Dynamic Context-Sensitive Inspector Host (Clean layout with adaptive scroll)
         self.inspector_host_wrapper = ttk.Frame(inspector_panel)
         self.inspector_host_wrapper.grid(row=2, column=0, sticky="nsew", pady=(0, 2))
         self.inspector_host_wrapper.columnconfigure(0, weight=1)
+        self.inspector_host_wrapper.columnconfigure(1, weight=0)
         self.inspector_host_wrapper.rowconfigure(0, weight=1)
 
         self.inspector_canvas = tk.Canvas(self.inspector_host_wrapper, highlightthickness=0, bg="#161b22", bd=0)
         self.inspector_canvas.grid(row=0, column=0, sticky="nsew")
 
-        # Scrollbar hidden as inspector elements fit cleanly without scrolling
         self.inspector_scroll = ttk.Scrollbar(self.inspector_host_wrapper, orient="vertical", command=self.inspector_canvas.yview)
+        self.inspector_canvas.configure(yscrollcommand=self.inspector_scroll.set)
 
         self.dynamic_inspector_host = ttk.Frame(self.inspector_canvas)
         self.dynamic_inspector_host_id = self.inspector_canvas.create_window((0, 0), window=self.dynamic_inspector_host, anchor="nw")
@@ -2539,13 +2701,41 @@ class SongCoverApp(
 
         def _on_insp_canvas_cfg(e):
             self.inspector_canvas.itemconfig(self.dynamic_inspector_host_id, width=e.width)
+            w_wrap = max(340, e.width - 24)
+            for lbl in (
+                getattr(self, "master_export_summary_label", None),
+                getattr(self, "lbl_studio_color_diag", None),
+                getattr(self, "lbl_trans_status", None),
+                getattr(self, "lbl_sil_auto_diag", None),
+                getattr(self, "lbl_audio_tracks_status", None),
+            ):
+                if lbl and lbl.winfo_exists():
+                    try:
+                        lbl.configure(wraplength=w_wrap)
+                    except Exception:
+                        pass
 
         def _on_insp_host_cfg(_e):
-            self.inspector_canvas.configure(scrollregion=self.inspector_canvas.bbox("all"))
-            self.inspector_canvas.yview_moveto(0.0)
+            bbox = self.inspector_canvas.bbox("all")
+            if bbox:
+                self.inspector_canvas.configure(scrollregion=bbox)
+                canv_h = self.inspector_canvas.winfo_height()
+                if canv_h > 40 and (bbox[3] - bbox[1]) > (canv_h + 8):
+                    self.inspector_scroll.grid(row=0, column=1, sticky="ns")
+                else:
+                    self.inspector_scroll.grid_remove()
+
+        def _on_insp_wheel(event):
+            bbox = self.inspector_canvas.bbox("all")
+            canv_h = self.inspector_canvas.winfo_height()
+            if bbox and canv_h > 40 and (bbox[3] - bbox[1]) > canv_h:
+                step = -1 if event.delta < 0 else 1
+                self.inspector_canvas.yview_scroll(-1 * step, "units")
 
         self.inspector_canvas.bind("<Configure>", _on_insp_canvas_cfg)
         self.dynamic_inspector_host.bind("<Configure>", _on_insp_host_cfg)
+        self.inspector_canvas.bind("<MouseWheel>", _on_insp_wheel)
+        self.dynamic_inspector_host.bind("<MouseWheel>", _on_insp_wheel)
 
         # ---------------- Context 1: Video Framing, Numeric Transform & Selected Clip ----------------
         self.ctx_frame_video = ttk.Frame(self.dynamic_inspector_host)
@@ -2620,6 +2810,7 @@ class SongCoverApp(
             command=self._on_vid_transform_slider,
         )
         self.vid_zoom_scale.grid(row=1, column=1, sticky="ew", padx=4)
+        self._enable_scale_jump(self.vid_zoom_scale)
         self.vid_zoom_spin_var = tk.StringVar(value="100")
         self.vid_zoom_spin = tk.Spinbox(
             self.xf_group,
@@ -2649,6 +2840,7 @@ class SongCoverApp(
             command=self._on_vid_transform_slider,
         )
         self.vid_panx_scale.grid(row=2, column=1, sticky="ew", padx=4, pady=1)
+        self._enable_scale_jump(self.vid_panx_scale)
         self.vid_panx_spin_var = tk.StringVar(value="0")
         self.vid_panx_spin = tk.Spinbox(
             self.xf_group,
@@ -2678,6 +2870,7 @@ class SongCoverApp(
             command=self._on_vid_transform_slider,
         )
         self.vid_pany_scale.grid(row=3, column=1, sticky="ew", padx=4, pady=1)
+        self._enable_scale_jump(self.vid_pany_scale)
         self.vid_pany_spin_var = tk.StringVar(value="0")
         self.vid_pany_spin = tk.Spinbox(
             self.xf_group,
@@ -2795,6 +2988,7 @@ class SongCoverApp(
             command=self._on_clip_vol_changed,
         )
         self.clip_vol_scale.grid(row=0, column=3, sticky="ew", padx=(3, 3))
+        self._enable_scale_jump(self.clip_vol_scale, enable_wheel=True)
         self.clip_vol_spin_var = tk.StringVar(value="100")
         self.clip_vol_spin = tk.Spinbox(
             clip_row2,
@@ -3620,27 +3814,27 @@ class SongCoverApp(
         self.lbl_exp_fmt.grid(row=0, column=0, sticky="w")
         self.export_format_combo_var = tk.StringVar()
         self.export_format_combo = ttk.Combobox(
-            exp_fmt_row, textvariable=self.export_format_combo_var, state="readonly", width=13,
+            exp_fmt_row, textvariable=self.export_format_combo_var, state="readonly", width=14,
         )
         self.export_format_combo.grid(row=0, column=1, sticky="ew", padx=(3, 6))
         self.export_format_combo.bind("<<ComboboxSelected>>", self._on_export_format_or_size_changed)
 
+        self.lbl_exp_encoder = ttk.Label(exp_fmt_row, text="المسرّع (GPU):" if is_ar else "Encoder (GPU):")
+        self.lbl_exp_encoder.grid(row=0, column=2, sticky="w")
+        self.export_encoder_combo = ttk.Combobox(
+            exp_fmt_row, textvariable=self.export_encoder_combo_var, state="readonly", width=18,
+        )
+        self.export_encoder_combo.grid(row=0, column=3, sticky="ew", padx=(3, 0))
+        self.export_encoder_combo.bind("<<ComboboxSelected>>", self._on_export_encoder_changed)
+
         self.lbl_exp_size = ttk.Label(exp_fmt_row, text="الضغط/الجودة:" if is_ar else "Quality/Comp:")
-        self.lbl_exp_size.grid(row=0, column=2, sticky="w")
+        self.lbl_exp_size.grid(row=1, column=0, sticky="w", pady=(4, 0))
         self.export_size_combo_var = tk.StringVar()
         self.export_size_combo = ttk.Combobox(
-            exp_fmt_row, textvariable=self.export_size_combo_var, state="readonly", width=13,
+            exp_fmt_row, textvariable=self.export_size_combo_var, state="readonly", width=34,
         )
-        self.export_size_combo.grid(row=0, column=3, sticky="ew", padx=(3, 0))
+        self.export_size_combo.grid(row=1, column=1, columnspan=3, sticky="ew", padx=(3, 0), pady=(4, 0))
         self.export_size_combo.bind("<<ComboboxSelected>>", self._on_export_format_or_size_changed)
-
-        self.lbl_exp_encoder = ttk.Label(exp_fmt_row, text="المسرّع (GPU):" if is_ar else "Encoder (GPU):")
-        self.lbl_exp_encoder.grid(row=1, column=0, sticky="w", pady=(4, 0))
-        self.export_encoder_combo = ttk.Combobox(
-            exp_fmt_row, textvariable=self.export_encoder_combo_var, state="readonly", width=28,
-        )
-        self.export_encoder_combo.grid(row=1, column=1, columnspan=3, sticky="ew", padx=(3, 0), pady=(4, 0))
-        self.export_encoder_combo.bind("<<ComboboxSelected>>", self._on_export_encoder_changed)
 
         self._refresh_modular_export_combos()
 
@@ -3660,7 +3854,25 @@ class SongCoverApp(
         )
         self.btn_master_export.grid(row=6, column=0, sticky="ew", pady=(2, 2))
 
-        self.nle_v_paned.add(top_workspace, minsize=200, stretch="always")
+        self.top_h_paned.add(player_panel, minsize=360, stretch="always")
+        self.top_h_paned.add(inspector_panel, minsize=480, stretch="always")
+        self.nle_v_paned.add(self.top_h_paned, minsize=220, stretch="always")
+
+        self._top_h_paned_initialized = False
+        def _init_top_h_sash(event=None):
+            if getattr(self, "_top_h_paned_initialized", False):
+                return
+            pw_w = self.top_h_paned.winfo_width()
+            if pw_w > 500:
+                self._top_h_paned_initialized = True
+                desired_insp_w = max(520, min(650, int(pw_w * 0.44)))
+                target_x = max(360, pw_w - desired_insp_w)
+                try:
+                    self.top_h_paned.sash_place(0, target_x, 0)
+                except Exception:
+                    pass
+
+        self.top_h_paned.bind("<Configure>", _init_top_h_sash, add="+")
 
         # ---------------- Bottom Pane: DaVinci Multi-Track NLE Timeline ----------------
         self.davinci_timeline = DaVinciTimelinePanel(
@@ -3678,6 +3890,8 @@ class SongCoverApp(
         self.nle_v_paned.add(self.davinci_timeline, minsize=65, stretch="never")
         self.davinci_timeline.on_undo_request = self.do_app_undo
         self.davinci_timeline.on_redo_request = self.do_app_redo
+        self.davinci_timeline.on_play_pause_request = self.toggle_play_pause
+        self.davinci_timeline.on_speed_step_request = self.adjust_playback_speed_step
         self.davinci_timeline.can_undo_fn = lambda: bool(self._app_undo_stack)
         self.davinci_timeline.can_redo_fn = lambda: bool(self._app_redo_stack)
 
@@ -3842,28 +4056,37 @@ class SongCoverApp(
         self._refresh_timeline_text(playhead_only=not is_final)
         self._draw_player_visual_timeline(playhead_only=True)
 
+        target_ms = int(src_sec * 1000)
         self._seek_sync_target_sec = src_sec
         self._seek_sync_timestamp = time.monotonic()
-        self._vlc_last_ms = int(src_sec * 1000)
+        self._vlc_last_ms = target_ms
         self._vlc_last_perf = time.perf_counter()
         self._vlc_smooth_sec = src_sec
         self._playback_start_src_sec = src_sec
         self._playback_start_wall_ts = time.monotonic()
         self._playback_audio_started = False
-        self._playback_seek_pending = True
+        self._playback_seek_pending = False
+        self._vlc_last_set_time_ms = target_ms
         if self.media_player and self.media_player.get_state() not in {vlc.State.Ended, vlc.State.Error, vlc.State.Stopped}:
             if is_final or self._is_playing():
                 try:
-                    self.media_player.set_time(int(src_sec * 1000))
+                    is_playing = self._is_playing()
+                    self._playback_seek_pending = is_playing
+                    self._playback_seek_start_ts = time.monotonic()
+                    self._playback_seek_target_ms = target_ms
+                    self._playback_seek_target_tl = tl_sec
+                    self._playback_seek_initial_ms = self.media_player.get_time()
+                    self._vlc_last_set_time_ms = target_ms
+                    self.media_player.set_time(target_ms)
                 except Exception:
                     pass
             else:
                 now_m = time.monotonic()
                 last_scrub_vlc = getattr(self, "_last_scrub_vlc_seek_ts", 0.0)
-                if now_m - last_scrub_vlc > 0.12:
+                if now_m - last_scrub_vlc > 0.25:
                     self._last_scrub_vlc_seek_ts = now_m
                     try:
-                        self.media_player.set_time(int(src_sec * 1000))
+                        self.media_player.set_time(target_ms)
                     except Exception:
                         pass
 
@@ -4278,8 +4501,12 @@ class SongCoverApp(
             self.chk_exp_subs.configure(text="دمج ترجمة" if is_ar else "Burn Subs")
             self.chk_exp_transcript.configure(text="تفريغ نصي" if is_ar else "Transcript")
             self.lbl_exp_fmt.configure(text="الصيغة:" if is_ar else "Format:")
-            self.lbl_exp_size.configure(text="الحجم:" if is_ar else "Size:")
+            self.lbl_exp_size.configure(text="الضغط/الجودة:" if is_ar else "Quality/Comp:")
             self._refresh_modular_export_combos()
+        if hasattr(self, "lbl_exp_encoder"):
+            self.lbl_exp_encoder.configure(text="المسرّع (GPU):" if is_ar else "Encoder (GPU):")
+        if hasattr(self, "btn_toggle_paned"):
+            self.btn_toggle_paned.configure(text="↔️ لوحة متوازنة" if is_ar else "↔️ Split View")
         if hasattr(self, "btn_q_reels"):
             self.btn_q_reels.configure(text="📱 9:16 ريلز" if is_ar else "📱 9:16 Reels")
         if hasattr(self, "btn_q_orig"):
@@ -4748,30 +4975,275 @@ class SongCoverApp(
         self.video_resolution_var.set(labels[self.video_resolution_key])
 
     def _attach_entry_context_menu(self, entry):
+        is_ar = (getattr(self, "language_var", None) and self.language_var.get() == "العربية")
+        if is_ar and hasattr(entry, "configure"):
+            try:
+                entry.configure(justify="right")
+            except Exception:
+                pass
+
+        def _select_all_entry():
+            if hasattr(entry, "select_range"):
+                entry.select_range(0, "end")
+            elif hasattr(entry, "selection_range"):
+                entry.selection_range(0, "end")
+            if hasattr(entry, "icursor"):
+                entry.icursor("end")
+
         def show_menu(event):
             menu = tk.Menu(entry, tearoff=False)
             menu.add_command(label=self.text("cut"), command=lambda: entry.event_generate("<<Cut>>"))
             menu.add_command(label=self.text("copy"), command=lambda: entry.event_generate("<<Copy>>"))
             menu.add_command(label=self.text("paste"), command=lambda: entry.event_generate("<<Paste>>"))
             menu.add_separator()
-            menu.add_command(label=self.text("select_all"), command=lambda: entry.select_range(0, "end"))
+            menu.add_command(label=self.text("select_all"), command=_select_all_entry)
             menu.tk_popup(event.x_root, event.y_root)
 
         entry.bind("<Button-3>", show_menu)
-        entry.bind("<Control-a>", lambda _event: (entry.select_range(0, "end"), "break")[-1])
+
+        def _on_entry_key(event):
+            is_ctrl = bool(event.state & 0x0004)
+            kc = getattr(event, "keycode", 0)
+            ks = (event.keysym or "").lower()
+            if is_ctrl and (kc == 65 or ks in ("a", "arabic_sheen", "sheen", "\u0634")):
+                _select_all_entry()
+                return "break"
+
+        entry.bind("<KeyPress>", _on_entry_key, add=True)
 
     def _attach_text_context_menu(self, widget):
+        is_ar = (getattr(self, "language_var", None) and self.language_var.get() == "العربية")
+
+        def _do_select_all():
+            if hasattr(widget, "sel_anchor"):
+                widget.sel_anchor = (0, 0)
+                widget.cur_line = len(widget.lines) - 1
+                widget.cur_col = len(widget.lines[-1])
+                widget._redraw()
+            elif isinstance(widget, tk.Text):
+                widget.tag_add("sel", "1.0", "end")
+                widget.mark_set("insert", "end")
+            elif hasattr(widget, "selection_range"):
+                widget.selection_range(0, "end")
+                widget.icursor("end")
+            elif hasattr(widget, "select_range"):
+                widget.select_range(0, "end")
+                widget.icursor("end")
+
         def show_menu(event):
             menu = tk.Menu(widget, tearoff=False)
             menu.add_command(label=self.text("cut"), command=lambda: widget.event_generate("<<Cut>>"))
             menu.add_command(label=self.text("copy"), command=lambda: widget.event_generate("<<Copy>>"))
             menu.add_command(label=self.text("paste"), command=lambda: widget.event_generate("<<Paste>>"))
             menu.add_separator()
-            menu.add_command(label=self.text("select_all"), command=lambda: widget.tag_add("sel", "1.0", "end"))
+            menu.add_command(label=self.text("select_all"), command=_do_select_all)
             menu.tk_popup(event.x_root, event.y_root)
 
         widget.bind("<Button-3>", show_menu)
-        widget.bind("<Control-a>", lambda _e: (widget.tag_add("sel", "1.0", "end"), "break")[-1])
+        if hasattr(widget, "canvas"):
+            widget.canvas.bind("<Button-3>", show_menu)
+
+        def _on_key(event):
+            is_ctrl = bool(event.state & 0x0004)
+            kc = getattr(event, "keycode", 0)
+            ks = (event.keysym or "").lower()
+            if is_ctrl and (kc == 65 or ks in ("a", "arabic_sheen", "sheen", "\u0634")):
+                _do_select_all()
+                return "break"
+
+        widget.bind("<KeyPress>", _on_key, add=True)
+
+        if isinstance(widget, tk.Text):
+            align_dir = "right" if is_ar else "left"
+            widget.tag_configure("rtl_align", justify=align_dir)
+            widget.tag_add("rtl_align", "1.0", "end")
+
+            def _is_arabic(text: str) -> bool:
+                if not text:
+                    return False
+                return any(
+                    "\u0600" <= c <= "\u06ff" or "\u0750" <= c <= "\u077f" or "\u08a0" <= c <= "\u08ff"
+                    for c in text
+                )
+
+            def _on_text_key_release(_e=None):
+                try:
+                    content = widget.get("1.0", "end-1c")
+                    has_ar = _is_arabic(content)
+                    widget.tag_configure("rtl_align", justify="right" if (has_ar or is_ar) else "left")
+                    widget.tag_add("rtl_align", "1.0", "end")
+                except Exception:
+                    pass
+
+            widget.bind("<KeyRelease>", _on_text_key_release, add=True)
+            _on_text_key_release()
+
+            def _get_line_bounds(line_no: int):
+                line_start = f"{line_no}.0"
+                line_end = f"{line_no}.end"
+                txt = widget.get(line_start, line_end)
+                if not txt:
+                    return 0, 0
+                try:
+                    bb_first = widget.bbox(line_start)
+                    bb_last = widget.bbox(f"{line_no}.{len(txt)-1}")
+                    if bb_first and bb_last:
+                        min_x = min(bb_first[0], bb_last[0])
+                        max_x = max(bb_first[0] + bb_first[2], bb_last[0] + bb_last[2])
+                        if max_x > min_x:
+                            return min_x, max_x
+                except Exception:
+                    pass
+                try:
+                    f = tkfont.Font(font=widget["font"])
+                    measure_w = f.measure(txt)
+                    win_w = max(40, widget.winfo_width())
+                    padx = int(widget["padx"] or 5)
+                    max_x = win_w - padx - 2
+                    min_x = max(2, max_x - measure_w)
+                    return min_x, max_x
+                except Exception:
+                    return 0, 0
+
+            def _resolve_bidi_click_index(event):
+                try:
+                    raw_idx = widget.index(f"@{event.x},{event.y}")
+                    parts = raw_idx.split(".")
+                    if len(parts) != 2:
+                        return raw_idx
+                    line_no = int(parts[0])
+                    line_txt = widget.get(f"{line_no}.0", f"{line_no}.end")
+                    if not _is_arabic(line_txt):
+                        return raw_idx
+                    min_x, max_x = _get_line_bounds(line_no)
+                    if max_x <= min_x:
+                        return raw_idx
+                    if event.x >= max_x:
+                        return f"{line_no}.0"
+                    if event.x <= min_x:
+                        return f"{line_no}.end"
+                    eff_x = min_x + max_x - event.x
+                    return widget.index(f"@{eff_x},{event.y}")
+                except Exception:
+                    return widget.index(f"@{event.x},{event.y}")
+
+            def _on_b1_click(event):
+                corr_idx = _resolve_bidi_click_index(event)
+                widget.mark_set("insert", corr_idx)
+                widget.tag_remove("sel", "1.0", "end")
+                widget.focus_set()
+                widget._bidi_drag_start = corr_idx
+                return "break"
+
+            def _on_b1_drag(event):
+                drag_start = getattr(widget, "_bidi_drag_start", None)
+                if not drag_start:
+                    return
+                corr_idx = _resolve_bidi_click_index(event)
+                widget.tag_remove("sel", "1.0", "end")
+                if widget.compare(drag_start, "<", corr_idx):
+                    widget.tag_add("sel", drag_start, corr_idx)
+                else:
+                    widget.tag_add("sel", corr_idx, drag_start)
+                widget.mark_set("insert", corr_idx)
+                return "break"
+
+            def _on_double_click(event):
+                corr_idx = _resolve_bidi_click_index(event)
+                try:
+                    wstart = widget.index(f"{corr_idx} wordstart")
+                    wend = widget.index(f"{corr_idx} wordend")
+                    widget.tag_remove("sel", "1.0", "end")
+                    widget.tag_add("sel", wstart, wend)
+                    widget.mark_set("insert", wend)
+                except Exception:
+                    pass
+                return "break"
+
+            def _on_triple_click(event):
+                corr_idx = _resolve_bidi_click_index(event)
+                l_no = corr_idx.split(".")[0]
+                widget.tag_remove("sel", "1.0", "end")
+                widget.tag_add("sel", f"{l_no}.0", f"{l_no}.end")
+                widget.mark_set("insert", f"{l_no}.end")
+                return "break"
+
+            def _on_arrow_left(event):
+                try:
+                    cur_idx = widget.index("insert")
+                    line_no = int(cur_idx.split(".")[0])
+                    line_txt = widget.get(f"{line_no}.0", f"{line_no}.end")
+                    if _is_arabic(line_txt):
+                        is_ctrl = bool(event.state & 0x0004)
+                        is_shift = bool(event.state & 0x0001)
+                        if is_ctrl:
+                            nxt = widget.tk.call("tk::TextNextPos", widget._w, "insert", "tcl_startOfNextWord")
+                        else:
+                            nxt = widget.index("insert + 1c")
+                        if is_shift:
+                            if not widget.tag_ranges("sel"):
+                                widget.tag_add("sel", cur_idx, nxt)
+                            else:
+                                widget.tag_add("sel", "insert", nxt)
+                        else:
+                            widget.tag_remove("sel", "1.0", "end")
+                        widget.mark_set("insert", nxt)
+                        widget.see("insert")
+                        return "break"
+                except Exception:
+                    pass
+
+            def _on_arrow_right(event):
+                try:
+                    cur_idx = widget.index("insert")
+                    line_no = int(cur_idx.split(".")[0])
+                    line_txt = widget.get(f"{line_no}.0", f"{line_no}.end")
+                    if _is_arabic(line_txt):
+                        is_ctrl = bool(event.state & 0x0004)
+                        is_shift = bool(event.state & 0x0001)
+                        if is_ctrl:
+                            prev = widget.tk.call("tk::TextPrevPos", widget._w, "insert", "tcl_startOfPreviousWord")
+                        else:
+                            prev = widget.index("insert - 1c")
+                        if is_shift:
+                            if not widget.tag_ranges("sel"):
+                                widget.tag_add("sel", prev, cur_idx)
+                            else:
+                                widget.tag_add("sel", "insert", prev)
+                        else:
+                            widget.tag_remove("sel", "1.0", "end")
+                        widget.mark_set("insert", prev)
+                        widget.see("insert")
+                        return "break"
+                except Exception:
+                    pass
+
+            widget.bind("<Button-1>", _on_b1_click, add=False)
+            widget.bind("<B1-Motion>", _on_b1_drag, add=False)
+            widget.bind("<Double-Button-1>", _on_double_click, add=False)
+            widget.bind("<Triple-Button-1>", _on_triple_click, add=False)
+            for ev_name in ("<Left>", "<Key-Left>"):
+                widget.bind(ev_name, _on_arrow_left, add=False)
+            for ev_name in ("<Right>", "<Key-Right>"):
+                widget.bind(ev_name, _on_arrow_right, add=False)
+            for ev_name in ("<Control-Left>", "<Control-Key-Left>"):
+                widget.bind(ev_name, _on_arrow_left, add=False)
+            for ev_name in ("<Control-Right>", "<Control-Key-Right>"):
+                widget.bind(ev_name, _on_arrow_right, add=False)
+            for ev_name in ("<Shift-Left>", "<Shift-Key-Left>"):
+                widget.bind(ev_name, _on_arrow_left, add=False)
+            for ev_name in ("<Shift-Right>", "<Shift-Key-Right>"):
+                widget.bind(ev_name, _on_arrow_right, add=False)
+            for ev_name in ("<Control-Shift-Left>", "<Control-Shift-Key-Left>"):
+                widget.bind(ev_name, _on_arrow_left, add=False)
+            for ev_name in ("<Control-Shift-Right>", "<Control-Shift-Key-Right>"):
+                widget.bind(ev_name, _on_arrow_right, add=False)
+        elif hasattr(widget, "configure"):
+            if is_ar:
+                try:
+                    widget.configure(justify="right")
+                except Exception:
+                    pass
 
     def _on_notebook_tab_changed(self, _event=None):
         if hasattr(self, "btn_export_mode"):
@@ -5198,7 +5670,7 @@ class SongCoverApp(
                     self.notebook.select(self.tab_player)
                 except Exception:
                     pass
-            self.studio_live_preview_mode = True
+            self.studio_live_preview_mode = False
             self._show_studio_canvas()
             if source_changed or self._cached_player_frame is None:
                 self._request_fast_preview_frame(0.0, force=True)
@@ -5330,7 +5802,13 @@ class SongCoverApp(
 
     def _current_timeline_seconds(self):
         tot = self._edited_total_duration()
-        return max(0.0, min(float(self.timeline_var.get() or 0.0), tot if tot > 0 else 999999.0))
+        val = getattr(self, "nle_playhead_sec", None)
+        if val is None and hasattr(self, "timeline_var"):
+            try:
+                val = self.timeline_var.get()
+            except Exception:
+                val = 0.0
+        return max(0.0, min(float(val or 0.0), tot if tot > 0 else 999999.0))
 
     def _timeline_dragged(self, _value=None):
         tl_sec = self._current_timeline_seconds()
@@ -5350,10 +5828,34 @@ class SongCoverApp(
         else:
             self._sync_live_video_overlay()
 
-    def _timeline_press(self, _event=None):
+    def _timeline_press(self, event=None):
         self.timeline_dragging = True
         self.was_playing_before_drag = self._is_playing()
         self._in_gap_playback = False
+        if event is not None and hasattr(event, "x"):
+            try:
+                w = float(self.timeline_scale.winfo_width())
+                v_from = float(self.timeline_scale.cget("from"))
+                v_to = float(self.timeline_scale.cget("to"))
+                frac = max(0.0, min(1.0, float(event.x) / w)) if w > 1.0 else 0.0
+                val = v_from + frac * (v_to - v_from)
+                self.timeline_scale.set(val)
+            except Exception:
+                pass
+
+    def _timeline_motion(self, event=None):
+        if not getattr(self, "timeline_dragging", False):
+            return
+        if event is not None and hasattr(event, "x"):
+            try:
+                w = float(self.timeline_scale.winfo_width())
+                v_from = float(self.timeline_scale.cget("from"))
+                v_to = float(self.timeline_scale.cget("to"))
+                frac = max(0.0, min(1.0, float(event.x) / w)) if w > 1.0 else 0.0
+                val = v_from + frac * (v_to - v_from)
+                self.timeline_scale.set(val)
+            except Exception:
+                pass
 
     def _timeline_release(self, _event=None):
         self.timeline_dragging = False
@@ -5364,23 +5866,27 @@ class SongCoverApp(
         c_idx, clip, src_sec = self.nle_project.timeline_to_source(tl_sec) if hasattr(self, "nle_project") else (0, None, tl_sec)
         self.active_playback_clip_idx = c_idx
         if self.media_player:
+            target_ms = int(max(0.0, src_sec) * 1000)
             self._seek_sync_target_sec = src_sec
             self._seek_sync_timestamp = time.monotonic()
-            self._vlc_last_ms = int(src_sec * 1000)
+            self._vlc_last_ms = target_ms
             self._vlc_last_perf = time.perf_counter()
             self._vlc_smooth_sec = src_sec
             self._playback_start_src_sec = src_sec
             self._playback_start_wall_ts = time.monotonic()
-            self._playback_audio_started = False
-            self._playback_seek_pending = True
-            self.media_player.set_time(int(src_sec * 1000))
+            self._playback_audio_started = True
+            self._playback_seek_pending = bool(self.was_playing_before_drag)
+            self._playback_seek_start_ts = time.monotonic()
+            self._playback_seek_target_ms = target_ms
+            self._playback_seek_target_tl = tl_sec
+            self._playback_seek_initial_ms = self.media_player.get_time() if self.media_player else -1
+            self._vlc_seek_landed_ms = target_ms
+            self._vlc_last_set_time_ms = target_ms
+            self.media_player.set_time(target_ms)
             self._apply_active_clip_playback_fx(clip)
         self._refresh_timeline_text(playhead_only=True)
         if self.was_playing_before_drag and self.media_player:
-            if not getattr(self, "studio_live_preview_mode", False):
-                self._show_vlc_surface()
-            else:
-                self._show_studio_canvas()
+            self._show_vlc_surface()
             if clip is None:
                 self._in_gap_playback = True
                 self._gap_last_wall_ts = time.monotonic()
@@ -5477,6 +5983,9 @@ class SongCoverApp(
         """Refreshes the live studio canvas overlay with current branding, text, icons, and DaVinci transform."""
         if hasattr(self, "player_studio_canvas"):
             self._render_player_studio_canvas()
+        if hasattr(self, "_render_live_playback_overlays") and self._is_playing():
+            tl_sec = self._current_timeline_seconds() if hasattr(self, "_current_timeline_seconds") else getattr(self, "nle_playhead_sec", 0.0)
+            self._render_live_playback_overlays(tl_sec)
 
     # -------------------------------------------------------------------------
     # Player Studio Canvas & Interactive DaVinci Video Transform Engine
@@ -6259,7 +6768,23 @@ class SongCoverApp(
     # -------------------------------------------------------------------------
     # Multi-Track NLE Timeline Callbacks & Element Creation (V2, V3, V4)
     # -------------------------------------------------------------------------
-    def _nle_add_element(self, kind: str, at_sec=None, custom_text=None, font_name=None, font_size=None, text_color=None, bg_color=None):
+    def _nle_add_element(
+        self,
+        kind: str,
+        at_sec=None,
+        custom_text=None,
+        font_name=None,
+        font_size=None,
+        text_color=None,
+        bg_color=None,
+        line_spacing=1.0,
+        word_spacing=0.0,
+        align="center",
+        stroke_width=0,
+        stroke_color="#000000",
+        shadow_offset=0,
+        shadow_color="#000000",
+    ):
         is_ar = self.language_var.get() == "العربية"
         tot = max(5.0, self._edited_total_duration() or 60.0)
         s_sec = round(max(0.0, min(max(0.0, tot - 0.5), float(at_sec if at_sec is not None else self.nle_playhead_sec))), 2)
@@ -6268,17 +6793,31 @@ class SongCoverApp(
         if kind == "text":
             self.nle_project.push_undo()
             idx_num = len(self.nle_project.text_items) + 1
+            clean_fn = font_name
+            if isinstance(clean_fn, (list, tuple)) and clean_fn:
+                clean_fn = clean_fn[0]
+            clean_fn = str(clean_fn or (AVAILABLE_FONT_NAMES[0] if AVAILABLE_FONT_NAMES else "Cairo")).strip()
+            if clean_fn.startswith("(") and "," in clean_fn:
+                clean_fn = clean_fn.split(",")[0].strip("() '\"")
+
             new_item = {
                 "id": self.nle_project.next_id("v3"),
                 "text": str(custom_text) if custom_text else (f"عنوان احترافي {idx_num}" if is_ar else f"Pro Title {idx_num}"),
                 "x": 0.50,
                 "y": min(0.86, 0.14 + ((idx_num - 1) % 4) * 0.10),
                 "font_size": int(font_size) if font_size else 38,
-                "font_name": str(font_name) if font_name else "Segoe UI",
-                "bg_color": str(bg_color) if bg_color else "black",
+                "font_name": clean_fn,
+                "bg_color": str(bg_color) if bg_color else "transparent",
                 "text_color": str(text_color) if text_color else ("yellow" if idx_num % 2 == 0 else "white"),
                 "opacity": 1.0,
                 "rotation": 0.0,
+                "line_spacing": float(line_spacing if line_spacing is not None else 1.0),
+                "word_spacing": float(word_spacing if word_spacing is not None else 0.0),
+                "align": str(align or "center"),
+                "stroke_width": int(stroke_width if stroke_width is not None else 0),
+                "stroke_color": str(stroke_color or "#000000"),
+                "shadow_offset": int(shadow_offset if shadow_offset is not None else 0),
+                "shadow_color": str(shadow_color or "#000000"),
                 "full_duration": (at_sec is None and tot <= 6.0),
                 "start_sec": s_sec,
                 "end_sec": e_sec,
@@ -6412,16 +6951,32 @@ class SongCoverApp(
             self._sync_transform_sliders_from_state()
 
         if self.media_player and self.loaded_media_path == self.input_path:
+            target_ms = int(max(0.0, src_sec) * 1000)
             self._seek_sync_target_sec = src_sec
             self._seek_sync_timestamp = time.monotonic()
-            self._vlc_last_ms = int(src_sec * 1000)
-            self._vlc_last_perf = time.perf_counter()
+            self._vlc_last_ms = target_ms
+            self._vlc_clock_base_sec = src_sec
+            self._vlc_clock_base_perf = time.perf_counter()
             self._vlc_smooth_sec = src_sec
             self._playback_start_src_sec = src_sec
             self._playback_start_wall_ts = time.monotonic()
-            self._playback_audio_started = False
-            self._playback_seek_pending = True
-            if is_final or self._is_playing():
+            self._playback_audio_started = True
+            self._playback_seek_pending = False
+            self._vlc_seek_landed_ms = target_ms
+            self._vlc_last_set_time_ms = target_ms
+
+            now_m = time.monotonic()
+            last_scrub_vlc = getattr(self, "_last_scrub_vlc_seek_ts", 0.0)
+            # When playing: seek on click or release, or throttled to 250ms
+            # When paused: DO NOT FLOOD VLC! Only seek VLC on is_final (mouse release/click)
+            # PyAV provides immediate live frame preview during drag without flooding VLC seek queue
+            if self._is_playing():
+                should_seek_vlc = is_final or (now_m - last_scrub_vlc >= 0.25)
+            else:
+                should_seek_vlc = is_final
+
+            if should_seek_vlc:
+                self._last_scrub_vlc_seek_ts = now_m
                 try:
                     if clip is None:
                         if self._is_playing():
@@ -6431,20 +6986,17 @@ class SongCoverApp(
                                 self.media_player.pause()
                     else:
                         self._in_gap_playback = False
-                        self.media_player.set_time(int(src_sec * 1000))
+                        is_playing = self._is_playing()
+                        self._playback_seek_pending = is_playing
+                        self._playback_seek_start_ts = now_m
+                        self._playback_seek_target_ms = target_ms
+                        self._playback_seek_target_tl = tl_sec
+                        self._playback_seek_initial_ms = self.media_player.get_time()
+                        self._vlc_last_set_time_ms = target_ms
+                        self.media_player.set_time(target_ms)
                         self._apply_active_clip_playback_fx(clip)
                 except Exception:
                     pass
-            elif not self._is_playing():
-                now_m = time.monotonic()
-                last_scrub_vlc = getattr(self, "_last_scrub_vlc_seek_ts", 0.0)
-                if now_m - last_scrub_vlc > 0.12:
-                    self._last_scrub_vlc_seek_ts = now_m
-                    try:
-                        if clip is not None:
-                            self.media_player.set_time(int(src_sec * 1000))
-                    except Exception:
-                        pass
 
             if hasattr(self, "_sync_a1_audio_playback"):
                 self._sync_a1_audio_playback(tl_sec, self._is_playing())
@@ -6575,6 +7127,40 @@ class SongCoverApp(
     # Context-Sensitive Overlay Inspector (V4 Logos, V3 Text+, V2 Icons/Images)
     # -------------------------------------------------------------------------
 
+    def _resolve_color_hex(self, val, is_bg=False, default="#ffffff"):
+        if not val or str(val).strip().lower() == "transparent":
+            return "" if is_bg else default
+        sval = str(val).strip()
+        if sval.startswith("#") and len(sval) in (4, 7, 9):
+            return sval[:7]
+        if sval in BANNER_TEXT_COLORS and BANNER_TEXT_COLORS[sval].get("hex"):
+            return BANNER_TEXT_COLORS[sval]["hex"]
+        if sval in BANNER_BG_COLORS and BANNER_BG_COLORS[sval].get("hex"):
+            return BANNER_BG_COLORS[sval]["hex"]
+        return default
+
+    def _contrast_fg(self, hex_code):
+        if not hex_code or not str(hex_code).startswith("#") or len(str(hex_code)) < 7:
+            return "#ffffff"
+        try:
+            r = int(hex_code[1:3], 16)
+            g = int(hex_code[3:5], 16)
+            b = int(hex_code[5:7], 16)
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            return "#000000" if lum > 140 else "#ffffff"
+        except Exception:
+            return "#ffffff"
+
+    def _prompt_color_picker(self, cur_val, title="اختر اللون", is_bg=False):
+        init_hex = self._resolve_color_hex(cur_val, is_bg=is_bg, default="#ffffff") or "#ffffff"
+        try:
+            res = colorchooser.askcolor(color=init_hex, title=title)
+            if res and res[1]:
+                return res[1].upper()
+        except Exception:
+            pass
+        return None
+
     def _build_overlay_xy_numeric_row(self, parent, row_idx: int, track_key: str, item: dict, idx: int):
         """Builds numeric X% and Y% Spinboxes so any overlay can be positioned both manually and numerically."""
         is_ar = self.language_var.get() == "العربية"
@@ -6585,6 +7171,7 @@ class SongCoverApp(
 
         xv = tk.StringVar(value=f"{float(item.get('x', 0.5)) * 100.0:.1f}")
         yv = tk.StringVar(value=f"{float(item.get('y', 0.5)) * 100.0:.1f}")
+        self._overlay_xy_vars = (xv, yv)
 
         def _apply_xy(*_a):
             try:
@@ -6601,13 +7188,13 @@ class SongCoverApp(
                 pass
 
         ttk.Label(xy_row, text="أفقي X%:" if is_ar else "Pos X%:").grid(row=0, column=0, sticky="w")
-        sp_x = tk.Spinbox(xy_row, from_=0.0, to=99.0, increment=1.0, format="%.1f", textvariable=xv, width=6, font=("Consolas", 8, "bold"), command=_apply_xy)
+        sp_x = ttk.Spinbox(xy_row, from_=0.0, to=99.0, increment=1.0, format="%.1f", textvariable=xv, width=6, font=("Consolas", 8, "bold"), command=_apply_xy)
         sp_x.grid(row=0, column=1, sticky="ew", padx=(2, 6))
         sp_x.bind("<Return>", _apply_xy)
         sp_x.bind("<FocusOut>", _apply_xy)
 
         ttk.Label(xy_row, text="رأسي Y%:" if is_ar else "Pos Y%:").grid(row=0, column=2, sticky="w")
-        sp_y = tk.Spinbox(xy_row, from_=0.0, to=99.0, increment=1.0, format="%.1f", textvariable=yv, width=6, font=("Consolas", 8, "bold"), command=_apply_xy)
+        sp_y = ttk.Spinbox(xy_row, from_=0.0, to=99.0, increment=1.0, format="%.1f", textvariable=yv, width=6, font=("Consolas", 8, "bold"), command=_apply_xy)
         sp_y.grid(row=0, column=3, sticky="ew", padx=(2, 0))
         sp_y.bind("<Return>", _apply_xy)
         sp_y.bind("<FocusOut>", _apply_xy)
@@ -7217,67 +7804,268 @@ class SongCoverApp(
             txt_row = ttk.Frame(self.item_prop_card)
             txt_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=2)
             txt_row.columnconfigure(1, weight=1)
-            ttk.Label(txt_row, text="النص:" if is_ar else "Text:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+            ttk.Label(txt_row, text="النص:" if is_ar else "Text:").grid(row=0, column=0, sticky="nw", padx=(0, 4), pady=(2, 0))
             idx_num = len(self.nle_project.text_items) + 1 if hasattr(self, "nle_project") else 1
             default_txt = f"عنوان احترافي {idx_num}" if is_ar else f"Pro Title {idx_num}"
-            draft_txt_var = tk.StringVar(value=default_txt)
-            ent = ttk.Entry(txt_row, textvariable=draft_txt_var)
-            ent.grid(row=0, column=1, sticky="ew")
-            self._attach_entry_context_menu(ent)
+            draft_txt_box = BidiCanvasText(
+                txt_row,
+                height=3,
+                bg="#252b36",
+                fg="#ffffff",
+                insertbackground="#ffffff",
+                selectbackground="#1f6feb",
+                selectforeground="#ffffff",
+                relief="solid",
+                bd=1,
+                highlightthickness=1,
+                highlightbackground="#3b4455",
+                highlightcolor="#58a6ff",
+                font=("Segoe UI", 9),
+                padx=5,
+                pady=4,
+            )
+            draft_txt_box.grid(row=0, column=1, sticky="ew")
+            draft_txt_box.insert("1.0", default_txt)
+            self._attach_text_context_menu(draft_txt_box)
 
-            fs_row = ttk.Frame(self.item_prop_card)
-            fs_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=2)
-            fs_row.columnconfigure(3, weight=1)
-            ttk.Label(fs_row, text="الخط:" if is_ar else "Font:").grid(row=0, column=0, sticky="w")
-            draft_font_var = tk.StringVar(value=AVAILABLE_FONTS[0])
-            fnt_cb = ttk.Combobox(fs_row, textvariable=draft_font_var, values=AVAILABLE_FONTS, state="readonly", width=10)
-            fnt_cb.grid(row=0, column=1, padx=(2, 4))
+            # Row 3: Dedicated Font Family
+            font_row = ttk.Frame(self.item_prop_card)
+            font_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=2)
+            font_row.columnconfigure(1, weight=1)
+            ttk.Label(font_row, text="نوع الخط:" if is_ar else "Font:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+            draft_font_var = tk.StringVar(value=AVAILABLE_FONT_NAMES[0] if AVAILABLE_FONT_NAMES else "Cairo")
+            fnt_cb = ttk.Combobox(font_row, textvariable=draft_font_var, values=AVAILABLE_FONT_NAMES, state="readonly")
+            fnt_cb.grid(row=0, column=1, sticky="ew")
 
+            # Row 4: Dedicated Font Size (from 8 to 160)
+            size_row = ttk.Frame(self.item_prop_card)
+            size_row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=2)
+            size_row.columnconfigure(1, weight=1)
+            ttk.Label(size_row, text="حجم الخط:" if is_ar else "Size:").grid(row=0, column=0, sticky="w", padx=(0, 4))
             draft_size_var = tk.StringVar(value="38")
-            ttk.Label(fs_row, text="حجم:" if is_ar else "Sz:").grid(row=0, column=2, sticky="w")
-            draft_size_scale = ttk.Scale(fs_row, from_=14, to=110, value=38, orient="horizontal", command=lambda v: draft_size_var.set(str(int(float(v)))))
-            draft_size_scale.grid(row=0, column=3, sticky="ew", padx=2)
+            draft_size_scale = ttk.Scale(size_row, from_=8, to=160, value=38, orient="horizontal", command=lambda v: draft_size_var.set(str(int(float(v)))))
+            draft_size_scale.grid(row=0, column=1, sticky="ew", padx=(2, 4))
 
             def _on_draft_size_spin(*_a):
                 try:
-                    iv = max(14, min(120, int(float(draft_size_var.get().strip()))))
+                    iv = max(8, min(160, int(float(draft_size_var.get().strip()))))
                     draft_size_scale.set(iv)
                 except ValueError:
                     pass
 
-            sp_fs = tk.Spinbox(fs_row, from_=14, to=120, increment=2, textvariable=draft_size_var, width=4, font=("Consolas", 8, "bold"), command=_on_draft_size_spin)
-            sp_fs.grid(row=0, column=4)
+            sp_fs = tk.Spinbox(size_row, from_=8, to=160, increment=2, textvariable=draft_size_var, width=4, font=("Consolas", 8, "bold"), command=_on_draft_size_spin)
+            sp_fs.grid(row=0, column=2, sticky="e")
             sp_fs.bind("<Return>", _on_draft_size_spin)
 
-            col_row = ttk.Frame(self.item_prop_card)
-            col_row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=2)
-            for ci in (1, 3):
-                col_row.columnconfigure(ci, weight=1)
+            # Row 5: Alignment (Right, Center, Left)
+            align_row = ttk.Frame(self.item_prop_card)
+            align_row.grid(row=5, column=0, columnspan=2, sticky="ew", pady=2)
+            align_row.columnconfigure(1, weight=1)
+            ttk.Label(align_row, text="المحاذاة:" if is_ar else "Align:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+            draft_align_var = tk.StringVar(value="center")
+            align_btns_f = ttk.Frame(align_row)
+            align_btns_f.grid(row=0, column=1, sticky="ew")
+            for ai in (0, 1, 2):
+                align_btns_f.columnconfigure(ai, weight=1)
 
+            def _update_align_ui():
+                ca = draft_align_var.get()
+                b_r.configure(bg="#1f6feb" if ca == "right" else "#21262d", fg="#ffffff" if ca == "right" else "#8b949e")
+                b_c.configure(bg="#1f6feb" if ca == "center" else "#21262d", fg="#ffffff" if ca == "center" else "#8b949e")
+                b_l.configure(bg="#1f6feb" if ca == "left" else "#21262d", fg="#ffffff" if ca == "left" else "#8b949e")
+
+            b_r = tk.Button(align_btns_f, text="⯈ يمين" if is_ar else "Right ⯈", font=("Segoe UI", 8), relief="flat", padx=4, pady=1, cursor="hand2", command=lambda: (draft_align_var.set("right"), _update_align_ui()))
+            b_r.grid(row=0, column=0, sticky="ew", padx=1)
+            b_c = tk.Button(align_btns_f, text="⬌ وسط" if is_ar else "⬌ Center", font=("Segoe UI", 8), relief="flat", padx=4, pady=1, cursor="hand2", command=lambda: (draft_align_var.set("center"), _update_align_ui()))
+            b_c.grid(row=0, column=1, sticky="ew", padx=1)
+            b_l = tk.Button(align_btns_f, text="⯇ يسار" if is_ar else "Left ⯇", font=("Segoe UI", 8), relief="flat", padx=4, pady=1, cursor="hand2", command=lambda: (draft_align_var.set("left"), _update_align_ui()))
+            b_l.grid(row=0, column=2, sticky="ew", padx=1)
+            _update_align_ui()
+
+            # Row 6: Spacing (Line Spacing & Word Spacing)
+            sp_row = ttk.Frame(self.item_prop_card)
+            sp_row.grid(row=6, column=0, columnspan=2, sticky="ew", pady=2)
+            sp_row.columnconfigure(1, weight=1)
+            sp_row.columnconfigure(4, weight=1)
+
+            draft_lsp_var = tk.DoubleVar(value=1.0)
+            draft_lsp_str = tk.StringVar(value="1.00")
+            ttk.Label(sp_row, text="سطور:" if is_ar else "Line:").grid(row=0, column=0, sticky="w", padx=(0, 2))
+            lsp_sl = ttk.Scale(sp_row, from_=0.5, to=3.0, value=1.0, orient="horizontal", command=lambda v: (draft_lsp_var.set(round(float(v), 2)), draft_lsp_str.set(f"{float(v):.2f}")))
+            lsp_sl.grid(row=0, column=1, sticky="ew", padx=(1, 2))
+            def _on_draft_lsp_spin(*_a):
+                try:
+                    val = max(0.5, min(3.0, float(draft_lsp_str.get().strip())))
+                    draft_lsp_var.set(val)
+                    lsp_sl.set(val)
+                except ValueError:
+                    pass
+            sp_lsp = tk.Spinbox(sp_row, from_=0.5, to=3.0, increment=0.1, format="%.2f", textvariable=draft_lsp_str, width=4, font=("Consolas", 8), command=_on_draft_lsp_spin)
+            sp_lsp.grid(row=0, column=2, sticky="w", padx=(0, 4))
+            sp_lsp.bind("<Return>", _on_draft_lsp_spin)
+
+            draft_wsp_var = tk.DoubleVar(value=0.0)
+            draft_wsp_str = tk.StringVar(value="0")
+            ttk.Label(sp_row, text="كلمات:" if is_ar else "Word:").grid(row=0, column=3, sticky="w", padx=(2, 2))
+            wsp_sl = ttk.Scale(sp_row, from_=-10, to=40, value=0.0, orient="horizontal", command=lambda v: (draft_wsp_var.set(round(float(v))), draft_wsp_str.set(f"{int(round(float(v)))}")))
+            wsp_sl.grid(row=0, column=4, sticky="ew", padx=(1, 2))
+            def _on_draft_wsp_spin(*_a):
+                try:
+                    val = max(-10, min(40, int(float(draft_wsp_str.get().strip()))))
+                    draft_wsp_var.set(val)
+                    wsp_sl.set(val)
+                except ValueError:
+                    pass
+            sp_wsp = tk.Spinbox(sp_row, from_=-10, to=40, increment=1, textvariable=draft_wsp_str, width=3, font=("Consolas", 8), command=_on_draft_wsp_spin)
+            sp_wsp.grid(row=0, column=5, sticky="e")
+            sp_wsp.bind("<Return>", _on_draft_wsp_spin)
+
+            # Row 7: Text Color and Background Color (with Full Palette Picker)
+            col_row = ttk.Frame(self.item_prop_card)
+            col_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=2)
+            col_row.columnconfigure(3, weight=1)
+            col_row.columnconfigure(7, weight=1)
+
+            draft_fg_holder = ["white"]
             fg_choices = [(k, info["label_ar"] if is_ar else info["label_en"]) for k, info in BANNER_TEXT_COLORS.items()]
             fg_map = {d: k for k, d in fg_choices}
-            draft_fg_var = tk.StringVar(value=fg_choices[0][1])
-            ttk.Label(col_row, text="لون:" if is_ar else "FG:").grid(row=0, column=0, sticky="w")
-            fg_cb = ttk.Combobox(col_row, textvariable=draft_fg_var, values=[c[1] for c in fg_choices], state="readonly", width=8)
-            fg_cb.grid(row=0, column=1, sticky="ew", padx=(2, 4))
+            draft_fg_cb_var = tk.StringVar(value=fg_choices[0][1])
 
+            ttk.Label(col_row, text="لون:" if is_ar else "Color:").grid(row=0, column=0, sticky="w")
+            sw_fg = tk.Button(col_row, width=2, height=1, relief="ridge", bd=1, cursor="hand2")
+            sw_fg.grid(row=0, column=1, padx=(2, 1))
+
+            def _refresh_draft_fg_swatch():
+                hex_c = self._resolve_color_hex(draft_fg_holder[0], is_bg=False, default="#FFFFFF")
+                sw_fg.configure(bg=hex_c, activebackground=hex_c)
+
+            def _pick_draft_fg():
+                res = self._prompt_color_picker(draft_fg_holder[0], title="اختر لون النص" if is_ar else "Choose Text Color")
+                if res:
+                    draft_fg_holder[0] = res
+                    draft_fg_cb_var.set(res)
+                    _refresh_draft_fg_swatch()
+
+            sw_fg.configure(command=_pick_draft_fg)
+            btn_fg_pal = ttk.Button(col_row, text="🎨", width=2, command=_pick_draft_fg)
+            btn_fg_pal.grid(row=0, column=2, padx=(0, 2))
+
+            fg_cb = ttk.Combobox(col_row, textvariable=draft_fg_cb_var, values=[c[1] for c in fg_choices], state="readonly", width=8)
+            fg_cb.grid(row=0, column=3, sticky="ew", padx=(0, 6))
+            def _on_draft_fg_select(_e=None):
+                k = fg_map.get(draft_fg_cb_var.get())
+                if k:
+                    draft_fg_holder[0] = k
+                    _refresh_draft_fg_swatch()
+            fg_cb.bind("<<ComboboxSelected>>", _on_draft_fg_select)
+            _refresh_draft_fg_swatch()
+
+            # Background Color
+            draft_bg_holder = ["transparent"]
             bg_choices = [(k, info["label_ar"] if is_ar else info["label_en"]) for k, info in BANNER_BG_COLORS.items()]
             bg_map = {d: k for k, d in bg_choices}
-            draft_bg_var = tk.StringVar(value=bg_choices[0][1])
-            ttk.Label(col_row, text="خلفية:" if is_ar else "BG:").grid(row=0, column=2, sticky="w")
-            bg_cb = ttk.Combobox(col_row, textvariable=draft_bg_var, values=[c[1] for c in bg_choices], state="readonly", width=8)
-            bg_cb.grid(row=0, column=3, sticky="ew", padx=(2, 0))
+            draft_bg_cb_var = tk.StringVar(value=bg_choices[0][1])
+
+            ttk.Label(col_row, text="خلفية:" if is_ar else "BG:").grid(row=0, column=4, sticky="w")
+            sw_bg = tk.Button(col_row, width=2, height=1, relief="ridge", bd=1, cursor="hand2")
+            sw_bg.grid(row=0, column=5, padx=(2, 1))
+
+            def _refresh_draft_bg_swatch():
+                if draft_bg_holder[0] == "transparent":
+                    sw_bg.configure(bg="#21262d", activebackground="#21262d", text="×", fg="#8b949e", font=("Segoe UI", 7, "bold"))
+                else:
+                    hex_c = self._resolve_color_hex(draft_bg_holder[0], is_bg=True, default="#141414")
+                    sw_bg.configure(bg=hex_c, activebackground=hex_c, text="", fg="#ffffff")
+
+            def _pick_draft_bg():
+                res = self._prompt_color_picker(draft_bg_holder[0], title="اختر لون الخلفية" if is_ar else "Choose Background Color", is_bg=True)
+                if res:
+                    draft_bg_holder[0] = res
+                    draft_bg_cb_var.set(res)
+                    _refresh_draft_bg_swatch()
+
+            sw_bg.configure(command=_pick_draft_bg)
+            btn_bg_pal = ttk.Button(col_row, text="🎨", width=2, command=_pick_draft_bg)
+            btn_bg_pal.grid(row=0, column=6, padx=(0, 2))
+
+            bg_cb = ttk.Combobox(col_row, textvariable=draft_bg_cb_var, values=[c[1] for c in bg_choices], state="readonly", width=10)
+            bg_cb.grid(row=0, column=7, sticky="ew")
+            def _on_draft_bg_select(_e=None):
+                k = bg_map.get(draft_bg_cb_var.get())
+                if k:
+                    draft_bg_holder[0] = k
+                    _refresh_draft_bg_swatch()
+            bg_cb.bind("<<ComboboxSelected>>", _on_draft_bg_select)
+            _refresh_draft_bg_swatch()
+
+            # Row 8: Stroke & Shadow Row
+            fx_row = ttk.Frame(self.item_prop_card)
+            fx_row.grid(row=8, column=0, columnspan=2, sticky="ew", pady=2)
+            fx_row.columnconfigure(1, weight=1)
+            fx_row.columnconfigure(5, weight=1)
+
+            draft_sw_var = tk.IntVar(value=0)
+            draft_sw_str = tk.StringVar(value="0")
+            draft_stroke_col = ["#000000"]
+            ttk.Label(fx_row, text="إطار:" if is_ar else "Stroke:").grid(row=0, column=0, sticky="w", padx=(0, 2))
+            sw_sl = ttk.Scale(fx_row, from_=0, to=12, value=0, orient="horizontal", command=lambda v: (draft_sw_var.set(int(float(v))), draft_sw_str.set(str(int(float(v))))))
+            sw_sl.grid(row=0, column=1, sticky="ew", padx=(1, 2))
+            sp_sw = tk.Spinbox(fx_row, from_=0, to=12, increment=1, textvariable=draft_sw_str, width=2, font=("Consolas", 8), command=lambda: (draft_sw_var.set(int(float(draft_sw_str.get()))), sw_sl.set(draft_sw_var.get())))
+            sp_sw.grid(row=0, column=2, sticky="w", padx=(0, 2))
+            sp_sw.bind("<Return>", lambda _e: (draft_sw_var.set(int(float(draft_sw_str.get()))), sw_sl.set(draft_sw_var.get())))
+
+            btn_sw_col = tk.Button(fx_row, text="🎨", width=2, height=1, relief="ridge", bd=1, cursor="hand2", bg="#000000", fg="#ffffff", font=("Segoe UI", 7))
+            btn_sw_col.grid(row=0, column=3, padx=(0, 6))
+            def _pick_draft_sw_col():
+                res = self._prompt_color_picker(draft_stroke_col[0], title="اختر لون الإطار" if is_ar else "Choose Stroke Color")
+                if res:
+                    draft_stroke_col[0] = res
+                    btn_sw_col.configure(bg=res, activebackground=res, fg=self._contrast_fg(res))
+            btn_sw_col.configure(command=_pick_draft_sw_col)
+
+            draft_sh_var = tk.IntVar(value=0)
+            draft_sh_str = tk.StringVar(value="0")
+            draft_shadow_col = ["#000000"]
+            ttk.Label(fx_row, text="ظل:" if is_ar else "Shadow:").grid(row=0, column=4, sticky="w", padx=(2, 2))
+            sh_sl = ttk.Scale(fx_row, from_=0, to=16, value=0, orient="horizontal", command=lambda v: (draft_sh_var.set(int(float(v))), draft_sh_str.set(str(int(float(v))))))
+            sh_sl.grid(row=0, column=5, sticky="ew", padx=(1, 2))
+            sp_sh = tk.Spinbox(fx_row, from_=0, to=16, increment=1, textvariable=draft_sh_str, width=2, font=("Consolas", 8), command=lambda: (draft_sh_var.set(int(float(draft_sh_str.get()))), sh_sl.set(draft_sh_var.get())))
+            sp_sh.grid(row=0, column=6, sticky="w", padx=(0, 2))
+            sp_sh.bind("<Return>", lambda _e: (draft_sh_var.set(int(float(draft_sh_str.get()))), sh_sl.set(draft_sh_var.get())))
+
+            btn_sh_col = tk.Button(fx_row, text="🎨", width=2, height=1, relief="ridge", bd=1, cursor="hand2", bg="#000000", fg="#ffffff", font=("Segoe UI", 7))
+            btn_sh_col.grid(row=0, column=7)
+            def _pick_draft_sh_col():
+                res = self._prompt_color_picker(draft_shadow_col[0], title="اختر لون الظل" if is_ar else "Choose Shadow Color")
+                if res:
+                    draft_shadow_col[0] = res
+                    btn_sh_col.configure(bg=res, activebackground=res, fg=self._contrast_fg(res))
+            btn_sh_col.configure(command=_pick_draft_sh_col)
 
             def _do_add():
-                ctext = draft_txt_var.get().strip() or default_txt
+                ctext = draft_txt_box.get("1.0", "end-1c").strip() or default_txt
                 cfont = draft_font_var.get()
                 try:
                     csize = int(float(draft_size_var.get().strip()))
                 except Exception:
                     csize = 38
-                cfg = fg_map.get(draft_fg_var.get(), "white")
-                cbg = bg_map.get(draft_bg_var.get(), "black")
-                self._nle_add_element("text", custom_text=ctext, font_name=cfont, font_size=csize, text_color=cfg, bg_color=cbg)
+                cfg = draft_fg_holder[0]
+                cbg = draft_bg_holder[0]
+                self._nle_add_element(
+                    "text",
+                    custom_text=ctext,
+                    font_name=cfont,
+                    font_size=csize,
+                    text_color=cfg,
+                    bg_color=cbg,
+                    line_spacing=draft_lsp_var.get(),
+                    word_spacing=draft_wsp_var.get(),
+                    align=draft_align_var.get(),
+                    stroke_width=draft_sw_var.get(),
+                    stroke_color=draft_stroke_col[0],
+                    shadow_offset=draft_sh_var.get(),
+                    shadow_color=draft_shadow_col[0],
+                )
 
             add_action_btn = ttk.Button(
                 self.item_prop_card,
@@ -7285,7 +8073,7 @@ class SongCoverApp(
                 command=_do_add,
                 style="PrimaryPlayer.TButton",
             )
-            add_action_btn.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(8, 4))
+            add_action_btn.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(8, 4))
             return
 
         # ---------------- V3: Text+ Card Properties ----------------
@@ -7294,6 +8082,7 @@ class SongCoverApp(
             item = self.nle_project.text_items[t_idx]
             self.item_prop_card.configure(text=f"📝 خصائص النص #{t_idx + 1}" if is_ar else f"📝 Text+ #{t_idx + 1} Properties")
 
+            # Row 1: Action bar
             action_bar = ttk.Frame(self.item_prop_card)
             action_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 3))
             action_bar.columnconfigure(0, weight=1)
@@ -7330,39 +8119,105 @@ class SongCoverApp(
                 t_pick_cb.grid(row=0, column=1, sticky="ew", padx=(2, 0))
                 t_pick_cb.bind("<<ComboboxSelected>>", _on_pick_t)
 
+            # Row 2: Text content (tk.Text, height=3, wrap="word")
             txt_row = ttk.Frame(self.item_prop_card)
-            txt_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=1)
+            txt_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=2)
             txt_row.columnconfigure(1, weight=1)
-            ttk.Label(txt_row, text="النص:" if is_ar else "Text:").grid(row=0, column=0, sticky="w", padx=(0, 4))
-            txt_var = tk.StringVar(value=item.get("text", ""))
+            ttk.Label(txt_row, text="النص:" if is_ar else "Text:").grid(row=0, column=0, sticky="nw", padx=(0, 4), pady=(2, 0))
 
-            def _on_txt(*_a):
-                item["text"] = txt_var.get()
-                self._overlay_pil_cache.clear()
-                if hasattr(self, "davinci_timeline"):
-                    self.davinci_timeline.redraw()
-                self._render_player_studio_canvas()
+            txt_box = BidiCanvasText(
+                txt_row,
+                height=3,
+                bg="#252b36",
+                fg="#ffffff",
+                insertbackground="#ffffff",
+                selectbackground="#1f6feb",
+                selectforeground="#ffffff",
+                relief="solid",
+                bd=1,
+                highlightthickness=1,
+                highlightbackground="#3b4455",
+                highlightcolor="#58a6ff",
+                font=("Segoe UI", 9),
+                padx=5,
+                pady=4,
+            )
+            txt_box.grid(row=0, column=1, sticky="ew")
+            txt_box.insert("1.0", str(item.get("text", "")))
+            self._attach_text_context_menu(txt_box)
 
-            txt_var.trace_add("write", _on_txt)
-            ent = ttk.Entry(txt_row, textvariable=txt_var)
-            ent.grid(row=0, column=1, sticky="ew")
-            self._attach_entry_context_menu(ent)
+            def _on_txt_change(_event=None):
+                new_text = txt_box.get("1.0", "end-1c")
+                has_ar = any("\u0600" <= c <= "\u06ff" or "\u0750" <= c <= "\u077f" or "\u08a0" <= c <= "\u08ff" for c in new_text)
+                txt_box.tag_configure("rtl_align", justify="right" if (has_ar or is_ar) else "left")
+                txt_box.tag_add("rtl_align", "1.0", "end")
+                if item.get("text") != new_text:
+                    item["text"] = new_text
+                    self._overlay_pil_cache.clear()
+                    if hasattr(self, "davinci_timeline"):
+                        self.davinci_timeline.redraw()
+                    self._render_player_studio_canvas()
 
+            txt_box.bind("<KeyRelease>", _on_txt_change, add=True)
+            txt_box.bind("<FocusOut>", _on_txt_change, add=True)
+            txt_box.bind("<<Modified>>", lambda _e: (txt_box.edit_modified() and (txt_box.edit_modified(False), _on_txt_change())), add=True)
+
+            # Row 3: Position (X% & Y% numeric spinboxes)
             self._build_overlay_xy_numeric_row(self.item_prop_card, 3, "V3", item, t_idx)
 
-            # Font Family & Numeric Font Size Spinbox + Slider
-            fs_row = ttk.Frame(self.item_prop_card)
-            fs_row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=1)
-            fs_row.columnconfigure(3, weight=1)
-            ttk.Label(fs_row, text="الخط:" if is_ar else "Font:").grid(row=0, column=0, sticky="w")
-            fnt_var = tk.StringVar(value=item.get("font_name", AVAILABLE_FONTS[0]))
-            fnt_cb = ttk.Combobox(fs_row, textvariable=fnt_var, values=AVAILABLE_FONTS, state="readonly", width=10)
-            fnt_cb.grid(row=0, column=1, padx=(2, 4))
+            # Row 4: Opacity & Rotation
+            or_row = ttk.Frame(self.item_prop_card)
+            or_row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=2)
+            or_row.columnconfigure(1, weight=1)
+
+            cur_op = int(round(float(item.get("opacity", 1.0)) * 100))
+            op_var = tk.StringVar(value=f"{cur_op}")
+            ttk.Label(or_row, text="الشفافية%:" if is_ar else "Opacity:").grid(row=0, column=0, sticky="w", padx=(0, 2))
+            op_sl = ttk.Scale(or_row, from_=10, to=100, value=cur_op, orient="horizontal", command=lambda v: (op_var.set(str(int(float(v)))), item.update({"opacity": round(float(v) / 100.0, 2)}), self._overlay_pil_cache.clear(), self._render_player_studio_canvas()))
+            op_sl.grid(row=0, column=1, sticky="ew", padx=(1, 4))
+            sp_op = tk.Spinbox(or_row, from_=10, to=100, increment=5, textvariable=op_var, width=3, font=("Consolas", 8), command=lambda: (op_sl.set(float(op_var.get())), item.update({"opacity": round(float(op_var.get()) / 100.0, 2)}), self._overlay_pil_cache.clear(), self._render_player_studio_canvas()))
+            sp_op.grid(row=0, column=2, padx=(0, 6))
+            sp_op.bind("<Return>", lambda _e: (op_sl.set(float(op_var.get())), item.update({"opacity": round(float(op_var.get()) / 100.0, 2)}), self._overlay_pil_cache.clear(), self._render_player_studio_canvas()))
+
+            cur_rot = int(round(float(item.get("rotation", 0.0))))
+            rot_var = tk.StringVar(value=f"{cur_rot}")
+            ttk.Label(or_row, text="تدوير°:" if is_ar else "Rot°:").grid(row=0, column=3, sticky="w", padx=(2, 2))
+            sp_rot = tk.Spinbox(
+                or_row, from_=-180, to=180, increment=5, textvariable=rot_var, width=4, font=("Consolas", 8),
+                command=lambda: (item.update({"rotation": round(max(-180.0, min(180.0, float(rot_var.get() or 0))), 1)}), self._overlay_pil_cache.clear(), self._render_player_studio_canvas()),
+            )
+            sp_rot.grid(row=0, column=4, sticky="e")
+            sp_rot.bind("<Return>", lambda _e: (item.update({"rotation": round(max(-180.0, min(180.0, float(rot_var.get() or 0))), 1)}), self._overlay_pil_cache.clear(), self._render_player_studio_canvas()))
+
+            # Row 5: Dedicated Font Family Row
+            font_row = ttk.Frame(self.item_prop_card)
+            font_row.grid(row=5, column=0, columnspan=2, sticky="ew", pady=2)
+            font_row.columnconfigure(1, weight=1)
+            ttk.Label(font_row, text="نوع الخط:" if is_ar else "Font:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+
+            raw_fn = item.get("font_name", AVAILABLE_FONT_NAMES[0] if AVAILABLE_FONT_NAMES else "Cairo")
+            if isinstance(raw_fn, (list, tuple)) and raw_fn:
+                cur_fn = str(raw_fn[0]).strip()
+            else:
+                cur_fn = str(raw_fn).strip()
+            if cur_fn.startswith("(") and "," in cur_fn:
+                cur_fn = cur_fn.split(",")[0].strip("() '\"")
+            if cur_fn not in AVAILABLE_FONT_NAMES:
+                cur_fn = AVAILABLE_FONT_NAMES[0] if AVAILABLE_FONT_NAMES else "Cairo"
+
+            fnt_var = tk.StringVar(value=cur_fn)
+            fnt_cb = ttk.Combobox(font_row, textvariable=fnt_var, values=AVAILABLE_FONT_NAMES, state="readonly")
+            fnt_cb.grid(row=0, column=1, sticky="ew")
             fnt_cb.bind("<<ComboboxSelected>>", lambda _e: (item.update({"font_name": fnt_var.get()}), self._overlay_pil_cache.clear(), self._save_settings(), self._render_player_studio_canvas()))
 
-            cur_fs = int(item.get("font_size", 36))
+            # Row 6: Dedicated Font Size Row (Scalable from 8 to 160)
+            size_row = ttk.Frame(self.item_prop_card)
+            size_row.grid(row=6, column=0, columnspan=2, sticky="ew", pady=2)
+            size_row.columnconfigure(1, weight=1)
+            ttk.Label(size_row, text="حجم الخط:" if is_ar else "Size:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+
+            cur_fs = max(8, min(160, int(item.get("font_size", 38))))
             fs_spin_var = tk.StringVar(value=f"{cur_fs}")
-            ttk.Label(fs_row, text="حجم:" if is_ar else "Sz:").grid(row=0, column=2, sticky="w")
 
             def _on_fs(v):
                 iv = int(float(v))
@@ -7371,12 +8226,12 @@ class SongCoverApp(
                 self._overlay_pil_cache.clear()
                 self._render_player_studio_canvas()
 
-            fs_sl = ttk.Scale(fs_row, from_=14, to=110, value=cur_fs, orient="horizontal", command=_on_fs)
-            fs_sl.grid(row=0, column=3, sticky="ew", padx=2)
+            fs_sl = ttk.Scale(size_row, from_=8, to=160, value=cur_fs, orient="horizontal", command=_on_fs)
+            fs_sl.grid(row=0, column=1, sticky="ew", padx=(2, 4))
 
             def _on_fs_spin(*_a):
                 try:
-                    iv = max(14, min(120, int(float(fs_spin_var.get().strip()))))
+                    iv = max(8, min(160, int(float(fs_spin_var.get().strip()))))
                     item["font_size"] = iv
                     fs_sl.set(iv)
                     self._overlay_pil_cache.clear()
@@ -7384,44 +8239,275 @@ class SongCoverApp(
                 except ValueError:
                     pass
 
-            sp_fs = tk.Spinbox(fs_row, from_=14, to=120, increment=2, textvariable=fs_spin_var, width=4, font=("Consolas", 8, "bold"), command=_on_fs_spin)
-            sp_fs.grid(row=0, column=4)
+            sp_fs = tk.Spinbox(size_row, from_=8, to=160, increment=2, textvariable=fs_spin_var, width=4, font=("Consolas", 8, "bold"), command=_on_fs_spin)
+            sp_fs.grid(row=0, column=2, sticky="e")
             sp_fs.bind("<Return>", _on_fs_spin)
 
-            # Colors Row + Opacity/Rotation Spinboxes
+            # Row 7: Alignment (Right, Center, Left)
+            align_row = ttk.Frame(self.item_prop_card)
+            align_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=2)
+            align_row.columnconfigure(1, weight=1)
+            ttk.Label(align_row, text="المحاذاة:" if is_ar else "Align:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+            cur_align = str(item.get("align", "center")).lower()
+            if cur_align not in ("right", "center", "left"):
+                cur_align = "center"
+            item_align_var = tk.StringVar(value=cur_align)
+            align_btns_f = ttk.Frame(align_row)
+            align_btns_f.grid(row=0, column=1, sticky="ew")
+            for ai in (0, 1, 2):
+                align_btns_f.columnconfigure(ai, weight=1)
+
+            def _update_item_align_ui():
+                ca = item_align_var.get()
+                b_it_r.configure(bg="#1f6feb" if ca == "right" else "#21262d", fg="#ffffff" if ca == "right" else "#8b949e")
+                b_it_c.configure(bg="#1f6feb" if ca == "center" else "#21262d", fg="#ffffff" if ca == "center" else "#8b949e")
+                b_it_l.configure(bg="#1f6feb" if ca == "left" else "#21262d", fg="#ffffff" if ca == "left" else "#8b949e")
+
+            def _set_align(mode):
+                item["align"] = mode
+                item_align_var.set(mode)
+                _update_item_align_ui()
+                self._overlay_pil_cache.clear()
+                self._save_settings()
+                self._render_player_studio_canvas()
+
+            b_it_r = tk.Button(align_btns_f, text="⯈ يمين" if is_ar else "Right ⯈", font=("Segoe UI", 8), relief="flat", padx=4, pady=1, cursor="hand2", command=lambda: _set_align("right"))
+            b_it_r.grid(row=0, column=0, sticky="ew", padx=1)
+            b_it_c = tk.Button(align_btns_f, text="⬌ وسط" if is_ar else "⬌ Center", font=("Segoe UI", 8), relief="flat", padx=4, pady=1, cursor="hand2", command=lambda: _set_align("center"))
+            b_it_c.grid(row=0, column=1, sticky="ew", padx=1)
+            b_it_l = tk.Button(align_btns_f, text="⯇ يسار" if is_ar else "Left ⯇", font=("Segoe UI", 8), relief="flat", padx=4, pady=1, cursor="hand2", command=lambda: _set_align("left"))
+            b_it_l.grid(row=0, column=2, sticky="ew", padx=1)
+            _update_item_align_ui()
+
+            # Row 8: Line Spacing & Word Spacing
+            sp_row = ttk.Frame(self.item_prop_card)
+            sp_row.grid(row=8, column=0, columnspan=2, sticky="ew", pady=2)
+            sp_row.columnconfigure(1, weight=1)
+            sp_row.columnconfigure(4, weight=1)
+
+            cur_lsp = float(item.get("line_spacing", 1.0))
+            lsp_var = tk.StringVar(value=f"{cur_lsp:.2f}")
+            ttk.Label(sp_row, text="سطور:" if is_ar else "Line:").grid(row=0, column=0, sticky="w", padx=(0, 2))
+            def _on_lsp(v):
+                fv = round(float(v), 2)
+                item["line_spacing"] = fv
+                lsp_var.set(f"{fv:.2f}")
+                self._overlay_pil_cache.clear()
+                self._render_player_studio_canvas()
+            lsp_sl = ttk.Scale(sp_row, from_=0.5, to=3.0, value=cur_lsp, orient="horizontal", command=_on_lsp)
+            lsp_sl.grid(row=0, column=1, sticky="ew", padx=(1, 2))
+            def _on_lsp_spin(*_a):
+                try:
+                    fv = max(0.5, min(3.0, float(lsp_var.get().strip())))
+                    item["line_spacing"] = round(fv, 2)
+                    lsp_sl.set(fv)
+                    self._overlay_pil_cache.clear()
+                    self._render_player_studio_canvas()
+                except ValueError:
+                    pass
+            sp_lsp = tk.Spinbox(sp_row, from_=0.5, to=3.0, increment=0.1, format="%.2f", textvariable=lsp_var, width=4, font=("Consolas", 8), command=_on_lsp_spin)
+            sp_lsp.grid(row=0, column=2, sticky="w", padx=(0, 4))
+            sp_lsp.bind("<Return>", _on_lsp_spin)
+
+            cur_wsp = float(item.get("word_spacing", 0.0))
+            wsp_var = tk.StringVar(value=f"{int(round(cur_wsp))}")
+            ttk.Label(sp_row, text="كلمات:" if is_ar else "Word:").grid(row=0, column=3, sticky="w", padx=(2, 2))
+            def _on_wsp(v):
+                iv = int(round(float(v)))
+                item["word_spacing"] = iv
+                wsp_var.set(str(iv))
+                self._overlay_pil_cache.clear()
+                self._render_player_studio_canvas()
+            wsp_sl = ttk.Scale(sp_row, from_=-10, to=40, value=cur_wsp, orient="horizontal", command=_on_wsp)
+            wsp_sl.grid(row=0, column=4, sticky="ew", padx=(1, 2))
+            def _on_wsp_spin(*_a):
+                try:
+                    iv = max(-10, min(40, int(float(wsp_var.get().strip()))))
+                    item["word_spacing"] = iv
+                    wsp_sl.set(iv)
+                    self._overlay_pil_cache.clear()
+                    self._render_player_studio_canvas()
+                except ValueError:
+                    pass
+            sp_wsp = tk.Spinbox(sp_row, from_=-10, to=40, increment=1, textvariable=wsp_var, width=3, font=("Consolas", 8), command=_on_wsp_spin)
+            sp_wsp.grid(row=0, column=5, sticky="e")
+            sp_wsp.bind("<Return>", _on_wsp_spin)
+
+            # Row 9: Text Color and Background Color (with Full Palette Picker)
             col_row = ttk.Frame(self.item_prop_card)
-            col_row.grid(row=5, column=0, columnspan=2, sticky="ew", pady=1)
-            for ci in (1, 3, 5):
-                col_row.columnconfigure(ci, weight=1)
+            col_row.grid(row=9, column=0, columnspan=2, sticky="ew", pady=2)
+            col_row.columnconfigure(3, weight=1)
+            col_row.columnconfigure(7, weight=1)
 
             fg_choices = [(k, info["label_ar"] if is_ar else info["label_en"]) for k, info in BANNER_TEXT_COLORS.items()]
             fg_map = {d: k for k, d in fg_choices}
             fg_rev = {k: d for k, d in fg_choices}
-            fg_var = tk.StringVar(value=fg_rev.get(item.get("text_color", "white"), fg_choices[0][1]))
-            ttk.Label(col_row, text="لون:" if is_ar else "FG:").grid(row=0, column=0, sticky="w")
-            fg_cb = ttk.Combobox(col_row, textvariable=fg_var, values=[c[1] for c in fg_choices], state="readonly", width=7)
-            fg_cb.grid(row=0, column=1, sticky="ew", padx=(2, 4))
-            fg_cb.bind("<<ComboboxSelected>>", lambda _e: (item.update({"text_color": fg_map.get(fg_var.get(), "white")}), self._overlay_pil_cache.clear(), self._save_settings(), self._render_player_studio_canvas()))
+            cur_fg = item.get("text_color", "white")
+            fg_var = tk.StringVar(value=fg_rev.get(cur_fg, cur_fg if str(cur_fg).startswith("#") else fg_choices[0][1]))
 
+            ttk.Label(col_row, text="لون:" if is_ar else "Color:").grid(row=0, column=0, sticky="w")
+            sw_fg = tk.Button(col_row, width=2, height=1, relief="ridge", bd=1, cursor="hand2")
+            sw_fg.grid(row=0, column=1, padx=(2, 1))
+
+            def _refresh_fg_swatch():
+                hex_c = self._resolve_color_hex(item.get("text_color", "white"), is_bg=False, default="#FFFFFF")
+                sw_fg.configure(bg=hex_c, activebackground=hex_c)
+
+            def _pick_fg():
+                res = self._prompt_color_picker(item.get("text_color", "white"), title="اختر لون النص" if is_ar else "Choose Text Color")
+                if res:
+                    item["text_color"] = res
+                    fg_var.set(res)
+                    _refresh_fg_swatch()
+                    self._overlay_pil_cache.clear()
+                    self._save_settings()
+                    self._render_player_studio_canvas()
+
+            sw_fg.configure(command=_pick_fg)
+            btn_fg_pal = ttk.Button(col_row, text="🎨", width=2, command=_pick_fg)
+            btn_fg_pal.grid(row=0, column=2, padx=(0, 2))
+
+            fg_cb = ttk.Combobox(col_row, textvariable=fg_var, values=[c[1] for c in fg_choices], state="readonly", width=8)
+            fg_cb.grid(row=0, column=3, sticky="ew", padx=(0, 6))
+            def _on_fg_select(_e=None):
+                k = fg_map.get(fg_var.get())
+                if k:
+                    item["text_color"] = k
+                    _refresh_fg_swatch()
+                    self._overlay_pil_cache.clear()
+                    self._save_settings()
+                    self._render_player_studio_canvas()
+            fg_cb.bind("<<ComboboxSelected>>", _on_fg_select)
+            _refresh_fg_swatch()
+
+            # Background Color
             bg_choices = [(k, info["label_ar"] if is_ar else info["label_en"]) for k, info in BANNER_BG_COLORS.items()]
             bg_map = {d: k for k, d in bg_choices}
             bg_rev = {k: d for k, d in bg_choices}
-            bg_var = tk.StringVar(value=bg_rev.get(item.get("bg_color", "black"), bg_choices[0][1]))
-            ttk.Label(col_row, text="خلفية:" if is_ar else "BG:").grid(row=0, column=2, sticky="w")
-            bg_cb = ttk.Combobox(col_row, textvariable=bg_var, values=[c[1] for c in bg_choices], state="readonly", width=7)
-            bg_cb.grid(row=0, column=3, sticky="ew", padx=(2, 4))
-            bg_cb.bind("<<ComboboxSelected>>", lambda _e: (item.update({"bg_color": bg_map.get(bg_var.get(), "black")}), self._overlay_pil_cache.clear(), self._save_settings(), self._render_player_studio_canvas()))
+            cur_bg = item.get("bg_color", "transparent")
+            bg_var = tk.StringVar(value=bg_rev.get(cur_bg, cur_bg if str(cur_bg).startswith("#") else bg_choices[0][1]))
 
-            t_rot_var = tk.StringVar(value=f"{int(round(float(item.get('rotation', 0.0))))}")
-            ttk.Label(col_row, text="°").grid(row=0, column=4, sticky="w")
-            sp_tr = tk.Spinbox(
-                col_row, from_=-180, to=180, increment=5, textvariable=t_rot_var, width=4, font=("Consolas", 8),
-                command=lambda: (item.update({"rotation": round(max(-180.0, min(180.0, float(t_rot_var.get() or 0))), 1)}), self._overlay_pil_cache.clear(), self._render_player_studio_canvas()),
-            )
-            sp_tr.grid(row=0, column=5, sticky="ew")
-            sp_tr.bind("<Return>", lambda _e: (item.update({"rotation": round(max(-180.0, min(180.0, float(t_rot_var.get() or 0))), 1)}), self._overlay_pil_cache.clear(), self._render_player_studio_canvas()))
+            ttk.Label(col_row, text="خلفية:" if is_ar else "BG:").grid(row=0, column=4, sticky="w")
+            sw_bg = tk.Button(col_row, width=2, height=1, relief="ridge", bd=1, cursor="hand2")
+            sw_bg.grid(row=0, column=5, padx=(2, 1))
 
-            self._build_overlay_timing_controls(self.item_prop_card, 6, "V3", item, t_idx)
+            def _refresh_bg_swatch():
+                bg_val = item.get("bg_color", "transparent")
+                if bg_val == "transparent":
+                    sw_bg.configure(bg="#21262d", activebackground="#21262d", text="×", fg="#8b949e", font=("Segoe UI", 7, "bold"))
+                else:
+                    hex_c = self._resolve_color_hex(bg_val, is_bg=True, default="#141414")
+                    sw_bg.configure(bg=hex_c, activebackground=hex_c, text="", fg="#ffffff")
+
+            def _pick_bg():
+                res = self._prompt_color_picker(item.get("bg_color", "transparent"), title="اختر لون الخلفية" if is_ar else "Choose Background Color", is_bg=True)
+                if res:
+                    item["bg_color"] = res
+                    bg_var.set(res)
+                    _refresh_bg_swatch()
+                    self._overlay_pil_cache.clear()
+                    self._save_settings()
+                    self._render_player_studio_canvas()
+
+            sw_bg.configure(command=_pick_bg)
+            btn_bg_pal = ttk.Button(col_row, text="🎨", width=2, command=_pick_bg)
+            btn_bg_pal.grid(row=0, column=6, padx=(0, 2))
+
+            bg_cb = ttk.Combobox(col_row, textvariable=bg_var, values=[c[1] for c in bg_choices], state="readonly", width=10)
+            bg_cb.grid(row=0, column=7, sticky="ew")
+            def _on_bg_select(_e=None):
+                k = bg_map.get(bg_var.get())
+                if k:
+                    item["bg_color"] = k
+                    _refresh_bg_swatch()
+                    self._overlay_pil_cache.clear()
+                    self._save_settings()
+                    self._render_player_studio_canvas()
+            bg_cb.bind("<<ComboboxSelected>>", _on_bg_select)
+            _refresh_bg_swatch()
+
+            # Row 10: Stroke & Shadow Row
+            fx_row = ttk.Frame(self.item_prop_card)
+            fx_row.grid(row=10, column=0, columnspan=2, sticky="ew", pady=2)
+            fx_row.columnconfigure(1, weight=1)
+            fx_row.columnconfigure(5, weight=1)
+
+            cur_sw = int(item.get("stroke_width", 0))
+            sw_str = tk.StringVar(value=f"{cur_sw}")
+            ttk.Label(fx_row, text="إطار:" if is_ar else "Stroke:").grid(row=0, column=0, sticky="w", padx=(0, 2))
+            def _on_sw(v):
+                iv = int(float(v))
+                item["stroke_width"] = iv
+                sw_str.set(str(iv))
+                self._overlay_pil_cache.clear()
+                self._render_player_studio_canvas()
+            sw_sl = ttk.Scale(fx_row, from_=0, to=12, value=cur_sw, orient="horizontal", command=_on_sw)
+            sw_sl.grid(row=0, column=1, sticky="ew", padx=(1, 2))
+            def _on_sw_spin(*_a):
+                try:
+                    iv = max(0, min(12, int(float(sw_str.get().strip()))))
+                    item["stroke_width"] = iv
+                    sw_sl.set(iv)
+                    self._overlay_pil_cache.clear()
+                    self._render_player_studio_canvas()
+                except ValueError:
+                    pass
+            sp_sw = tk.Spinbox(fx_row, from_=0, to=12, increment=1, textvariable=sw_str, width=2, font=("Consolas", 8), command=_on_sw_spin)
+            sp_sw.grid(row=0, column=2, sticky="w", padx=(0, 2))
+            sp_sw.bind("<Return>", _on_sw_spin)
+
+            cur_sw_col = str(item.get("stroke_color", "#000000"))
+            btn_sw_col = tk.Button(fx_row, text="🎨", width=2, height=1, relief="ridge", bd=1, cursor="hand2", bg=self._resolve_color_hex(cur_sw_col, default="#000000"), fg=self._contrast_fg(cur_sw_col), font=("Segoe UI", 7))
+            btn_sw_col.grid(row=0, column=3, padx=(0, 6))
+            def _pick_sw_col():
+                res = self._prompt_color_picker(item.get("stroke_color", "#000000"), title="اختر لون الإطار" if is_ar else "Choose Stroke Color")
+                if res:
+                    item["stroke_color"] = res
+                    btn_sw_col.configure(bg=res, activebackground=res, fg=self._contrast_fg(res))
+                    self._overlay_pil_cache.clear()
+                    self._save_settings()
+                    self._render_player_studio_canvas()
+            btn_sw_col.configure(command=_pick_sw_col)
+
+            cur_sh = int(item.get("shadow_offset", 0))
+            sh_str = tk.StringVar(value=f"{cur_sh}")
+            ttk.Label(fx_row, text="ظل:" if is_ar else "Shadow:").grid(row=0, column=4, sticky="w", padx=(2, 2))
+            def _on_sh(v):
+                iv = int(float(v))
+                item["shadow_offset"] = iv
+                sh_str.set(str(iv))
+                self._overlay_pil_cache.clear()
+                self._render_player_studio_canvas()
+            sh_sl = ttk.Scale(fx_row, from_=0, to=16, value=cur_sh, orient="horizontal", command=_on_sh)
+            sh_sl.grid(row=0, column=5, sticky="ew", padx=(1, 2))
+            def _on_sh_spin(*_a):
+                try:
+                    iv = max(0, min(16, int(float(sh_str.get().strip()))))
+                    item["shadow_offset"] = iv
+                    sh_sl.set(iv)
+                    self._overlay_pil_cache.clear()
+                    self._render_player_studio_canvas()
+                except ValueError:
+                    pass
+            sp_sh = tk.Spinbox(fx_row, from_=0, to=16, increment=1, textvariable=sh_str, width=2, font=("Consolas", 8), command=_on_sh_spin)
+            sp_sh.grid(row=0, column=6, sticky="w", padx=(0, 2))
+            sp_sh.bind("<Return>", _on_sh_spin)
+
+            cur_sh_col = str(item.get("shadow_color", "#000000"))
+            btn_sh_col = tk.Button(fx_row, text="🎨", width=2, height=1, relief="ridge", bd=1, cursor="hand2", bg=self._resolve_color_hex(cur_sh_col, default="#000000"), fg=self._contrast_fg(cur_sh_col), font=("Segoe UI", 7))
+            btn_sh_col.grid(row=0, column=7)
+            def _pick_sh_col():
+                res = self._prompt_color_picker(item.get("shadow_color", "#000000"), title="اختر لون الظل" if is_ar else "Choose Shadow Color")
+                if res:
+                    item["shadow_color"] = res
+                    btn_sh_col.configure(bg=res, activebackground=res, fg=self._contrast_fg(res))
+                    self._overlay_pil_cache.clear()
+                    self._save_settings()
+                    self._render_player_studio_canvas()
+            btn_sh_col.configure(command=_pick_sh_col)
+
+            # Row 11: Timing & Transitions
+            self._build_overlay_timing_controls(self.item_prop_card, 11, "V3", item, t_idx)
             return
 
         # ---------------- V2: Icons, Badges & Custom Images ----------------
@@ -7843,11 +8929,23 @@ class SongCoverApp(
                 self.media_player.pause()
         else:
             self._in_gap_playback = False
-            self._vlc_last_ms = int(src_sec * 1000)
+            target_ms = int(max(0.0, src_sec) * 1000)
+            self._vlc_last_ms = target_ms
             self._vlc_last_perf = time.perf_counter()
             self._vlc_smooth_sec = src_sec
+            self._playback_start_src_sec = src_sec
+            self._playback_start_wall_ts = time.monotonic()
+            self._playback_audio_started = True
+            is_playing = self._is_playing()
+            self._playback_seek_pending = is_playing
+            self._playback_seek_start_ts = time.monotonic()
+            self._playback_seek_target_ms = target_ms
+            self._playback_seek_target_tl = new_tl
+            self._playback_seek_initial_ms = self.media_player.get_time() if self.media_player else -1
+            self._vlc_seek_landed_ms = target_ms
+            self._vlc_last_set_time_ms = target_ms
             if self.media_player and self.media_player.get_state() not in {vlc.State.Ended, vlc.State.Error, vlc.State.Stopped}:
-                self.media_player.set_time(int(src_sec * 1000))
+                self.media_player.set_time(target_ms)
                 self._apply_active_clip_playback_fx(clip)
         self._refresh_timeline_text()
         if not self._is_playing():
@@ -7866,13 +8964,22 @@ class SongCoverApp(
         if hasattr(self, "davinci_timeline"):
             self.davinci_timeline.set_playhead(0.0, auto_follow=True)
         _idx, clip, src_sec = self.nle_project.timeline_to_source(0.0) if hasattr(self, "nle_project") else (0, None, 0.0)
-        self._vlc_last_ms = int(src_sec * 1000)
-        self._vlc_last_perf = time.perf_counter()
+        target_ms = int(max(0.0, src_sec) * 1000)
+        self._vlc_last_ms = target_ms
+        self._vlc_clock_base_sec = src_sec
+        self._vlc_clock_base_perf = time.perf_counter()
         self._vlc_smooth_sec = src_sec
         self._playback_start_src_sec = src_sec
         self._playback_start_wall_ts = time.monotonic()
-        self._playback_audio_started = False
-        self._playback_seek_pending = True
+        self._playback_audio_started = True
+        is_playing = self._is_playing()
+        self._playback_seek_pending = is_playing
+        self._playback_seek_start_ts = time.monotonic()
+        self._playback_seek_target_ms = target_ms
+        self._playback_seek_target_tl = 0.0
+        self._playback_seek_initial_ms = self.media_player.get_time() if self.media_player else -1
+        self._vlc_seek_landed_ms = target_ms
+        self._vlc_last_set_time_ms = target_ms
         if clip is None:
             self._in_gap_playback = True
             self._gap_last_wall_ts = time.monotonic()
@@ -7880,7 +8987,7 @@ class SongCoverApp(
                 self.media_player.pause()
         else:
             if self.media_player and self.media_player.get_state() not in {vlc.State.Ended, vlc.State.Error, vlc.State.Stopped}:
-                self.media_player.set_time(int(src_sec * 1000))
+                self.media_player.set_time(target_ms)
                 self._apply_active_clip_playback_fx(clip)
         self._refresh_timeline_text()
         if not self._is_playing():
@@ -7903,13 +9010,22 @@ class SongCoverApp(
             self.davinci_timeline.set_playhead(end_tl, auto_follow=True)
         c_idx, clip, src_sec = self.nle_project.timeline_to_source(end_tl) if hasattr(self, "nle_project") else (0, None, end_tl)
         self.active_playback_clip_idx = c_idx
-        self._vlc_last_ms = int(src_sec * 1000)
-        self._vlc_last_perf = time.perf_counter()
+        target_ms = int(max(0.0, src_sec) * 1000)
+        self._vlc_last_ms = target_ms
+        self._vlc_clock_base_sec = src_sec
+        self._vlc_clock_base_perf = time.perf_counter()
         self._vlc_smooth_sec = src_sec
         self._playback_start_src_sec = src_sec
         self._playback_start_wall_ts = time.monotonic()
-        self._playback_audio_started = False
-        self._playback_seek_pending = True
+        self._playback_audio_started = True
+        is_playing = self._is_playing()
+        self._playback_seek_pending = is_playing
+        self._playback_seek_start_ts = time.monotonic()
+        self._playback_seek_target_ms = target_ms
+        self._playback_seek_target_tl = end_tl
+        self._playback_seek_initial_ms = self.media_player.get_time() if self.media_player else -1
+        self._vlc_seek_landed_ms = target_ms
+        self._vlc_last_set_time_ms = target_ms
         if clip is None:
             self._in_gap_playback = True
             self._gap_last_wall_ts = time.monotonic()
@@ -7917,7 +9033,7 @@ class SongCoverApp(
                 self.media_player.pause()
         else:
             if self.media_player and self.media_player.get_state() not in {vlc.State.Ended, vlc.State.Error, vlc.State.Stopped}:
-                self.media_player.set_time(int(src_sec * 1000))
+                self.media_player.set_time(target_ms)
                 self._apply_active_clip_playback_fx(clip)
         self._refresh_timeline_text()
         if not self._is_playing():
@@ -7938,13 +9054,22 @@ class SongCoverApp(
             self.davinci_timeline.set_playhead(new_tl, auto_follow=True)
         c_idx, clip, src_sec = self.nle_project.timeline_to_source(new_tl) if hasattr(self, "nle_project") else (0, None, new_tl)
         self.active_playback_clip_idx = c_idx
-        self._vlc_last_ms = int(src_sec * 1000)
-        self._vlc_last_perf = time.perf_counter()
+        target_ms = int(max(0.0, src_sec) * 1000)
+        self._vlc_last_ms = target_ms
+        self._vlc_clock_base_sec = src_sec
+        self._vlc_clock_base_perf = time.perf_counter()
         self._vlc_smooth_sec = src_sec
         self._playback_start_src_sec = src_sec
         self._playback_start_wall_ts = time.monotonic()
-        self._playback_audio_started = False
-        self._playback_seek_pending = True
+        self._playback_audio_started = True
+        is_playing = self._is_playing()
+        self._playback_seek_pending = is_playing
+        self._playback_seek_start_ts = time.monotonic()
+        self._playback_seek_target_ms = target_ms
+        self._playback_seek_target_tl = new_tl
+        self._playback_seek_initial_ms = self.media_player.get_time() if self.media_player else -1
+        self._vlc_seek_landed_ms = target_ms
+        self._vlc_last_set_time_ms = target_ms
         if clip is None:
             self._in_gap_playback = True
             self._gap_last_wall_ts = time.monotonic()
@@ -7953,7 +9078,7 @@ class SongCoverApp(
         else:
             self._in_gap_playback = False
             if self.media_player and self.media_player.get_state() not in {vlc.State.Ended, vlc.State.Error, vlc.State.Stopped}:
-                self.media_player.set_time(int(src_sec * 1000))
+                self.media_player.set_time(target_ms)
                 self._apply_active_clip_playback_fx(clip)
         self._refresh_timeline_text()
         if not self._is_playing():
@@ -8249,10 +9374,14 @@ class SongCoverApp(
             try:
                 if th_dlg.winfo_exists():
                     th_dlg.close()
-                    return
             except Exception:
                 pass
             self._theater_dialog = None
+            self.video_expanded = False
+            is_ar = (self.language_var.get() == "العربية") if hasattr(self, "language_var") else True
+            if hasattr(self, "expand_video_button"):
+                self.expand_video_button.configure(text="⛶ تكبير" if is_ar else "⛶ Fullscreen")
+            return
         elif bool(self.attributes("-fullscreen")):
             self.toggle_app_fullscreen()
 
@@ -9004,6 +10133,8 @@ class SongCoverApp(
         if self.vlc_instance:
             self.vlc_instance.release()
             self.vlc_instance = None
+        if hasattr(self, "_hide_playback_overlay"):
+            self._hide_playback_overlay()
         self.destroy()
 
     def toggle_log_drawer(self):
@@ -9087,13 +10218,15 @@ class SongCoverApp(
             shift_held = bool(event.state & 0x0001)
             in_player_tab = bool(hasattr(self, "davinci_timeline") and self.davinci_timeline.winfo_ismapped())
 
-            # Universal Z, Y, B, S, A detection (handles English layout, Arabic layout, Windows virtual keycodes)
-            # VK_B = 66, VK_S = 83, VK_A = 65, VK_Z = 90, VK_Y = 89, VK_SPACE = 32, VK_DELETE = 46
+            # Universal keys detection (handles English layout, Arabic layout, Windows virtual keycodes)
+            # VK_B = 66, VK_S = 83, VK_A = 65, VK_D = 68, VK_V = 86, VK_Z = 90, VK_Y = 89, VK_SPACE = 32, VK_DELETE = 46
             is_z_key = (kc == 90) or (k in ("z", "arabic_yeh_hamzaabove", "yeh_hamzaabove", "\u0626"))
             is_y_key = (kc == 89) or (k in ("y", "arabic_ghain", "ghain", "\u063a"))
             is_b_key = (kc == 66) or (k in ("b", "arabic_laa", "arabic_lam_alef", "\u0644\u0627", "\u0644"))
-            is_s_key = (kc == 83) or (k in ("s", "arabic_seen", "seen", "\u0633"))
+            is_v_key = (kc == 86) or (k in ("v", "arabic_raa", "raa", "\u0631"))
             is_a_key = (kc == 65) or (k in ("a", "arabic_sheen", "sheen", "\u0634"))
+            is_s_key = (kc == 83) or (k in ("s", "arabic_seen", "seen", "\u0633"))
+            is_d_key = (kc == 68) or (k in ("d", "arabic_yeh", "yeh", "\u064a"))
 
             if ctrl_held:
                 # Universal REDO: Ctrl + Shift + Z  OR  Ctrl + Y
@@ -9107,26 +10240,50 @@ class SongCoverApp(
                 # Split at playhead: Ctrl + B
                 if is_b_key:
                     return self._handle_split_at_playhead_shortcut(event)
+                # Fine-nudge with Ctrl + Arrow (0.001 step)
+                if in_player_tab and ((k in ("up", "down", "left", "right")) or (kc in (38, 40, 37, 39))):
+                    dx = -0.001 if (k == "left" or kc == 37) else (0.001 if (k == "right" or kc == 39) else 0.0)
+                    dy = -0.001 if (k == "up" or kc == 38) else (0.001 if (k == "down" or kc == 40) else 0.0)
+                    if self._nudge_selected_element(dx, dy):
+                        return "break"
                 return
+
+            # Arrow key movement: if an overlay (text, logo, icon, badge) is selected, nudge it
+            if in_player_tab and ((k in ("up", "down", "left", "right")) or (kc in (38, 40, 37, 39))):
+                step = 0.02 if shift_held else 0.005
+                dx = -step if (k == "left" or kc == 37) else (step if (k == "right" or kc == 39) else 0.0)
+                dy = -step if (k == "up" or kc == 38) else (step if (k == "down" or kc == 40) else 0.0)
+                if self._nudge_selected_element(dx, dy):
+                    return "break"
+                if k == "left" or kc == 37:
+                    self.seek_relative(-5.0 if shift_held else -1.0)
+                    return "break"
+                elif k == "right" or kc == 39:
+                    self.seek_relative(5.0 if shift_held else 1.0)
+                    return "break"
 
             if k == "space" or kc == 32:
                 return self._handle_space_toggle(event)
-            elif in_player_tab and is_s_key:
-                return self._handle_split_at_playhead_shortcut(event)
+            elif is_a_key:
+                self.adjust_playback_speed_step(-1)
+                return "break"
+            elif is_s_key:
+                self.toggle_play_pause()
+                return "break"
+            elif is_d_key:
+                self.adjust_playback_speed_step(1)
+                return "break"
             elif in_player_tab and is_b_key:
                 self.davinci_timeline.set_tool_mode("blade")
                 return "break"
-            elif in_player_tab and is_a_key:
+            elif in_player_tab and is_v_key:
                 self.davinci_timeline.set_tool_mode("select")
                 return "break"
-            elif in_player_tab and (k in ("delete", "backspace") or kc in (46, 8)):
-                self.davinci_timeline.delete_selected()
+            elif in_player_tab and (k == "delete" or kc == 46):
+                self.davinci_timeline.delete_selected(ripple=True)
                 return "break"
-            elif in_player_tab and (k == "left" or kc == 37):
-                self.seek_relative(-5.0 if shift_held else -1.0)
-                return "break"
-            elif in_player_tab and (k == "right" or kc == 39):
-                self.seek_relative(5.0 if shift_held else 1.0)
+            elif in_player_tab and (k == "backspace" or kc == 8):
+                self.davinci_timeline.delete_selected(ripple=False)
                 return "break"
             elif k == "i":
                 if self._single_media_file_selected():
@@ -9183,6 +10340,25 @@ class SongCoverApp(
                 self.bind_all(seq, self._handle_redo_event)
             except Exception:
                 pass
+
+        # Suppress Windows native system menu activation on Alt / F10 so holding or tapping Alt
+        # (e.g. for timeline zooming) never suspends Tkinter event timers or freezes playback.
+        def _suppress_win_menu_alt(event):
+            return "break"
+
+        for alt_seq in ("<Alt_L>", "<Alt_R>", "<KeyRelease-Alt_L>", "<KeyRelease-Alt_R>", "<F10>"):
+            try:
+                self.bind_all(alt_seq, _suppress_win_menu_alt)
+            except Exception:
+                pass
+
+        # Modern slider behavior: clicking anywhere on any ttk.Scale trough immediately jumps
+        # to the mouse coordinate and smoothly tracks dragging, instead of standard ttk's 1-unit step.
+        try:
+            self.bind_class("TScale", "<Button-1>", self._handle_global_scale_jump)
+            self.bind_class("TScale", "<B1-Motion>", self._handle_global_scale_jump)
+        except Exception:
+            pass
 
     def _append_log(self, text):
         self.log.configure(state="normal")

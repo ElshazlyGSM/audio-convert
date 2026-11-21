@@ -73,6 +73,28 @@ class VideoTheaterDialog(tk.Toplevel):
         self.bind("f", lambda _e: self.close())
         self.bind("F", lambda _e: self.close())
 
+        def _on_theater_key(event):
+            k = (event.keysym or "").lower()
+            kc = getattr(event, "keycode", 0)
+            is_ctrl = bool(event.state & 0x0004)
+            if is_ctrl and (kc == 70 or k in ("f", "arabic_beh", "beh", "\u0628")):
+                self.close()
+                return "break"
+            if not is_ctrl:
+                if (kc == 65) or (k in ("a", "arabic_sheen", "sheen", "\u0634")):
+                    if hasattr(self.app, "adjust_playback_speed_step"):
+                        self.app.adjust_playback_speed_step(-1)
+                    return "break"
+                elif (kc == 83) or (k in ("s", "arabic_seen", "seen", "\u0633")):
+                    self._toggle_play()
+                    return "break"
+                elif (kc == 68) or (k in ("d", "arabic_yeh", "yeh", "\u064a")):
+                    if hasattr(self.app, "adjust_playback_speed_step"):
+                        self.app.adjust_playback_speed_step(1)
+                    return "break"
+
+        self.bind("<KeyPress>", _on_theater_key)
+
         self.video_surface.bind("<Double-Button-1>", lambda _e: self.close())
         self.video_surface.bind("<Button-1>", lambda _e: self._toggle_play())
         self.video_surface.bind("<Motion>", self._on_user_activity)
@@ -147,12 +169,136 @@ class VideoTheaterDialog(tk.Toplevel):
         tot_dur = max(0.1, self._total_duration())
         self._draw_scrubber(tl_sec, tot_dur)
         self._update_timecode_text(tl_sec, tot_dur)
-        self.btn_play.configure(text="||" if self.app._is_playing() else "▶")
+        self.btn_play.configure(text="⏸ S" if self.app._is_playing() else "▶ S")
         self.lbl_badges.configure(text=self._get_active_effects_badge_text())
         if hasattr(self, "btn_toggle_mode"):
             self.btn_toggle_mode.configure(text="🎨 المؤثرات والألوان" if self.is_ar else "🎨 Studio Effects")
 
+    def _ensure_theater_overlay(self):
+        ov = getattr(self, "_theater_overlay_window", None)
+        if ov is not None and ov.winfo_exists():
+            return ov
+        ov = tk.Toplevel(self)
+        ov.overrideredirect(True)
+        try:
+            ov.attributes("-transparentcolor", "#000001")
+        except Exception:
+            pass
+        ov.config(bg="#000001")
+        canv = tk.Canvas(ov, bg="#000001", highlightthickness=0, takefocus=0)
+        canv.pack(fill="both", expand=True)
+
+        canv.bind("<Button-1>", lambda _e: self._toggle_play())
+        canv.bind("<Double-Button-1>", lambda _e: self.close())
+        canv.bind("<Motion>", self._on_user_activity)
+        canv.bind("<space>", lambda _e: self._toggle_play())
+
+        self._theater_overlay_window = ov
+        self._theater_overlay_canvas = canv
+        self._theater_overlay_photos = []
+        ov.withdraw()
+        return ov
+
+    def _sync_theater_overlay_geometry(self):
+        ov = getattr(self, "_theater_overlay_window", None)
+        if ov is None or not ov.winfo_exists():
+            return
+        if not hasattr(self, "video_surface") or not self.video_surface.winfo_ismapped():
+            return
+        try:
+            x = self.video_surface.winfo_rootx()
+            y = self.video_surface.winfo_rooty()
+            w = self.video_surface.winfo_width()
+            h = self.video_surface.winfo_height()
+            if w > 20 and h > 20:
+                cur_geo = getattr(self, "_last_theater_overlay_geo", None)
+                new_geo = (w, h, x, y)
+                if cur_geo != new_geo:
+                    self._last_theater_overlay_geo = new_geo
+                    ov.geometry(f"{w}x{h}+{x}+{y}")
+        except Exception:
+            pass
+
+    def _show_theater_overlay(self):
+        ov = self._ensure_theater_overlay()
+        self._sync_theater_overlay_geometry()
+        try:
+            ov.deiconify()
+            ov.lift()
+        except Exception:
+            pass
+
+    def _hide_theater_overlay(self):
+        ov = getattr(self, "_theater_overlay_window", None)
+        if ov is not None and ov.winfo_exists():
+            try:
+                ov.withdraw()
+            except Exception:
+                pass
+
+    def _render_theater_playback_overlays(self, tl_sec: float):
+        if not self.app._is_playing() or not (hasattr(self, "video_surface") and self.video_surface.winfo_ismapped()):
+            self._hide_theater_overlay()
+            return
+
+        has_items = False
+        if hasattr(self.app, "nle_project"):
+            if self.app.nle_project.media_items or self.app.nle_project.text_items or self.app.nle_project.logo_items:
+                has_items = True
+        if getattr(self.app, "trim_burn_subs_var", None) and self.app.trim_burn_subs_var.get():
+            has_items = True
+
+        if not has_items:
+            self._hide_theater_overlay()
+            return
+
+        self._show_theater_overlay()
+        if not hasattr(self, "_theater_overlay_canvas"):
+            return
+
+        cw = max(100, self.video_surface.winfo_width())
+        ch = max(100, self.video_surface.winfo_height())
+
+        ratio_key = getattr(self.app, "trim_aspect_var", tk.StringVar(value="original")).get()
+        aspect_Lookup = {
+            "9:16": 9.0 / 16.0,
+            "1:1": 1.0,
+            "4:5": 4.0 / 5.0,
+            "4:3": 4.0 / 3.0,
+            "16:9": 16.0 / 9.0,
+        }
+        src_aspect = float(self.app.media_width) / max(1.0, float(self.app.media_height)) if getattr(self.app, "media_width", 0) and getattr(self.app, "media_height", 0) else 16.0 / 9.0
+        target_aspect = aspect_Lookup.get(ratio_key, src_aspect)
+
+        box_h = ch
+        box_w = max(24, int(round(box_h * target_aspect)))
+        if box_w > cw:
+            box_w = cw
+            box_h = max(24, int(round(box_w / target_aspect)))
+
+        vx0 = (cw - box_w) // 2
+        vy0 = (ch - box_h) // 2
+        vx1 = vx0 + box_w
+        vy1 = vy0 + box_h
+
+        self._theater_overlay_canvas.delete("all")
+        if not hasattr(self, "_theater_overlay_photos"):
+            self._theater_overlay_photos = []
+
+        self._render_theater_overlays_to_canvas(
+            canvas=self._theater_overlay_canvas,
+            tl_sec=tl_sec,
+            box_w=box_w,
+            box_h=box_h,
+            vx0=vx0,
+            vy0=vy0,
+            vx1=vx1,
+            vy1=vy1,
+            photo_list=self._theater_overlay_photos,
+        )
+
     def _show_theater_canvas(self):
+        self._hide_theater_overlay()
         if hasattr(self, "video_surface") and self.video_surface.winfo_ismapped():
             self.video_surface.pack_forget()
         if hasattr(self, "canvas") and not self.canvas.winfo_ismapped():
@@ -195,21 +341,51 @@ class VideoTheaterDialog(tk.Toplevel):
         btn_row = tk.Frame(self.bar, bg="#0d1117")
         btn_row.pack(fill="x", expand=True)
 
-        # Transport Buttons (Play, Skip, Rewind, Start, End)
+        # Transport Buttons (Speed Down A, Play/Pause S, Speed Up D, Rewind, Forward)
+        self.btn_speed_down = tk.Button(
+            btn_row,
+            text="⏪ A",
+            command=lambda: self.app.adjust_playback_speed_step(-1),
+            bg="#21262d",
+            fg="#c9d1d9",
+            activebackground="#30363d",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=6,
+            cursor="hand2",
+        )
+        self.btn_speed_down.pack(side="left", padx=(0, 4))
+
         self.btn_play = tk.Button(
             btn_row,
-            text="||" if self.app._is_playing() else "▶",
+            text="⏸ S" if self.app._is_playing() else "▶ S",
             command=self._toggle_play,
             bg="#238636",
             fg="#ffffff",
             activebackground="#2ea043",
             activeforeground="#ffffff",
-            font=("Segoe UI", 12, "bold"),
+            font=("Segoe UI", 11, "bold"),
             relief="flat",
-            width=3,
+            width=4,
             cursor="hand2",
         )
-        self.btn_play.pack(side="left", padx=(0, 6))
+        self.btn_play.pack(side="left", padx=(0, 4))
+
+        self.btn_speed_up = tk.Button(
+            btn_row,
+            text="⏩ D",
+            command=lambda: self.app.adjust_playback_speed_step(1),
+            bg="#21262d",
+            fg="#c9d1d9",
+            activebackground="#30363d",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=6,
+            cursor="hand2",
+        )
+        self.btn_speed_up.pack(side="left", padx=(0, 6))
 
         self.btn_rewind = tk.Button(
             btn_row,
@@ -417,8 +593,10 @@ class VideoTheaterDialog(tk.Toplevel):
         try:
             self._draw_scrubber(tl_sec, tot_dur)
             self._update_timecode_text(tl_sec, tot_dur)
-            self.btn_play.configure(text="||" if self.app._is_playing() else "▶")
+            self.btn_play.configure(text="⏸ S" if self.app._is_playing() else "▶ S")
             self.lbl_badges.configure(text=self._get_active_effects_badge_text())
+            if hasattr(self, "_render_theater_playback_overlays") and self.app._is_playing():
+                self._render_theater_playback_overlays(tl_sec)
         except Exception:
             pass
 
@@ -440,7 +618,7 @@ class VideoTheaterDialog(tk.Toplevel):
         # Update Scrubber & Timecode
         self._draw_scrubber(tl_sec, tot_dur)
         self._update_timecode_text(tl_sec, tot_dur)
-        self.btn_play.configure(text="||" if self.app._is_playing() else "▶")
+        self.btn_play.configure(text="⏸ S" if self.app._is_playing() else "▶ S")
         self.lbl_badges.configure(text=self._get_active_effects_badge_text())
 
         # If VLC is active in hardware mode, VLC renders directly to self.video_surface
@@ -553,6 +731,20 @@ class VideoTheaterDialog(tk.Toplevel):
         self._cached_photo = ImageTk.PhotoImage(comp_im)
         self.canvas.create_image(vx0, vy0, anchor="nw", image=self._cached_photo)
 
+        self._render_theater_overlays_to_canvas(
+            canvas=self.canvas,
+            tl_sec=tl_sec,
+            box_w=box_w,
+            box_h=box_h,
+            vx0=vx0,
+            vy0=vy0,
+            vx1=vx1,
+            vy1=vy1,
+            photo_list=self._overlay_photos,
+        )
+
+    def _render_theater_overlays_to_canvas(self, canvas, tl_sec, box_w, box_h, vx0, vy0, vx1, vy1, photo_list):
+        from ui_modules.studio_canvas import evaluate_item_animation
         # 2. Track V2: Icons & Custom Images
         if hasattr(self.app, "nle_project") and self.app.nle_project.track_enabled.get("V2", True):
             for idx, m_item in enumerate(self.app.nle_project.media_items):
@@ -561,12 +753,22 @@ class VideoTheaterDialog(tk.Toplevel):
                 try:
                     ov_im = render_media_overlay_pil(m_item, box_w, box_h, is_ar=self.is_ar)
                     if ov_im is not None:
-                        photo = ImageTk.PhotoImage(ov_im)
-                        self._overlay_photos.append(photo)
-                        cx = vx0 + int(round(box_w * float(m_item.get("x", 0.5))))
-                        cy = vy0 + int(round(box_h * float(m_item.get("y", 0.5))))
-                        iw, ih = ov_im.size
-                        self.canvas.create_image(cx - iw // 2, cy - ih // 2, anchor="nw", image=photo)
+                        _op_m, off_x, off_y, _sc_m, _rot_m = evaluate_item_animation(m_item, tl_sec, box_w, box_h)
+                        if _op_m < 0.01:
+                            continue
+                        anim_ov = ov_im
+                        if abs(_sc_m - 1.0) > 0.02:
+                            nw = max(10, int(round(anim_ov.width * _sc_m)))
+                            nh = max(10, int(round(anim_ov.height * _sc_m)))
+                            anim_ov = anim_ov.resize((nw, nh), Image.Resampling.BILINEAR)
+                        if _op_m < 0.99 or abs(_rot_m) > 0.2:
+                            anim_ov = apply_opacity_and_rotation(anim_ov, opacity=_op_m, rotation_deg=_rot_m)
+                        photo = ImageTk.PhotoImage(anim_ov)
+                        photo_list.append(photo)
+                        cx = vx0 + int(round(box_w * float(m_item.get("x", 0.5)))) + off_x
+                        cy = vy0 + int(round(box_h * float(m_item.get("y", 0.5)))) + off_y
+                        iw, ih = anim_ov.size
+                        canvas.create_image(cx - iw // 2, cy - ih // 2, anchor="nw", image=photo)
                 except Exception:
                     pass
 
@@ -581,22 +783,39 @@ class VideoTheaterDialog(tk.Toplevel):
                 try:
                     card_im = render_text_card_pil(
                         text=raw_text,
-                        bg_color_key=t_item.get("bg_color", "black"),
+                        bg_color_key=t_item.get("bg_color", "transparent"),
                         text_color_key=t_item.get("text_color", "white"),
-                        font_size=max(14, int(t_item.get("font_size", 34) * (box_w / 640.0))),
-                        font_name=t_item.get("font_name", "Segoe UI"),
+                        font_size=int(t_item.get("font_size", 38)),
+                        font_name=t_item.get("font_name", "Cairo"),
                         video_w=box_w,
                         video_h=box_h,
                         opacity=float(t_item.get("opacity", 1.0)),
                         rotation=float(t_item.get("rotation", 0.0)),
+                        line_spacing=float(t_item.get("line_spacing", 1.0)),
+                        word_spacing=float(t_item.get("word_spacing", 0.0)),
+                        align=str(t_item.get("align", "center")),
+                        stroke_width=int(t_item.get("stroke_width", 0)),
+                        stroke_color=str(t_item.get("stroke_color", "#000000")),
+                        shadow_offset=int(t_item.get("shadow_offset", 0)),
+                        shadow_color=str(t_item.get("shadow_color", "#000000")),
                     )
                     if card_im is not None:
-                        photo = ImageTk.PhotoImage(card_im)
-                        self._overlay_photos.append(photo)
-                        cx = vx0 + int(round(box_w * float(t_item.get("x", 0.5))))
-                        cy = vy0 + int(round(box_h * float(t_item.get("y", 0.12))))
-                        tw, th = card_im.size
-                        self.canvas.create_image(cx - tw // 2, cy - th // 2, anchor="nw", image=photo)
+                        _op_m, off_x, off_y, _sc_m, _rot_m = evaluate_item_animation(t_item, tl_sec, box_w, box_h)
+                        if _op_m < 0.01:
+                            continue
+                        anim_card = card_im
+                        if abs(_sc_m - 1.0) > 0.02:
+                            nw = max(10, int(round(anim_card.width * _sc_m)))
+                            nh = max(10, int(round(anim_card.height * _sc_m)))
+                            anim_card = anim_card.resize((nw, nh), Image.Resampling.BILINEAR)
+                        if _op_m < 0.99 or abs(_rot_m) > 0.2:
+                            anim_card = apply_opacity_and_rotation(anim_card, opacity=_op_m, rotation_deg=_rot_m)
+                        photo = ImageTk.PhotoImage(anim_card)
+                        photo_list.append(photo)
+                        cx = vx0 + int(round(box_w * float(t_item.get("x", 0.5)))) + off_x
+                        cy = vy0 + int(round(box_h * float(t_item.get("y", 0.12)))) + off_y
+                        tw, th = anim_card.size
+                        canvas.create_image(cx - tw // 2, cy - th // 2, anchor="nw", image=photo)
                 except Exception:
                     pass
 
@@ -622,7 +841,7 @@ class VideoTheaterDialog(tk.Toplevel):
                     )
                     if l_im_final is not None:
                         photo = ImageTk.PhotoImage(l_im_final)
-                        self._overlay_photos.append(photo)
+                        photo_list.append(photo)
                         fw, fh = l_im_final.size
                         anchor_mode = l_item.get("anchor", "nw")
                         lx_pct = float(l_item.get("x", 0.80))
@@ -633,7 +852,7 @@ class VideoTheaterDialog(tk.Toplevel):
                         else:
                             lx0 = vx0 + int(round(box_w * lx_pct))
                             ly0 = vy0 + int(round(box_h * ly_pct))
-                        self.canvas.create_image(lx0, ly0, anchor="nw", image=photo)
+                        canvas.create_image(lx0, ly0, anchor="nw", image=photo)
                 except Exception:
                     pass
 
@@ -645,15 +864,15 @@ class VideoTheaterDialog(tk.Toplevel):
                     sub_y = vy1 - max(28, int(box_h * 0.075))
                     sub_col_key = getattr(self.app, "subtitle_style", {}).get("text_color", "yellow")
                     col_hex = "#FFE600" if sub_col_key == "yellow" else "#FFFFFF"
-                    shaped_sub = prepare_arabic_for_rendering(sub_txt)
+                    shaped_sub = sub_txt
                     f_sz = max(14, min(28, box_w // 40))
                     stw = min(box_w - 24, max(80, len(shaped_sub) * (f_sz - 2) + 24))
-                    self.canvas.create_rectangle(
+                    canvas.create_rectangle(
                         (vx0 + vx1) // 2 - stw // 2, sub_y - f_sz - 4,
                         (vx0 + vx1) // 2 + stw // 2, sub_y + f_sz + 4,
                         fill="#0d1117", outline="#30363d", width=1,
                     )
-                    self.canvas.create_text(
+                    canvas.create_text(
                         (vx0 + vx1) // 2, sub_y,
                         text=shaped_sub, fill=col_hex, font=("Segoe UI", f_sz, "bold"),
                     )
@@ -721,7 +940,7 @@ class VideoTheaterDialog(tk.Toplevel):
         self._on_user_activity()
         if hasattr(self.app, "toggle_play_pause"):
             self.app.toggle_play_pause()
-        self.btn_play.configure(text="||" if self.app._is_playing() else "▶")
+        self.btn_play.configure(text="⏸ S" if self.app._is_playing() else "▶ S")
         self.refresh_preview()
 
     def _seek_relative(self, delta_s: float):
@@ -793,6 +1012,7 @@ class VideoTheaterDialog(tk.Toplevel):
         if getattr(self, "_is_closing", False):
             return
         self._is_closing = True
+        self._hide_theater_overlay()
 
         # Cancel auto-hide timers
         if getattr(self, "_auto_hide_timer", None):
@@ -810,7 +1030,7 @@ class VideoTheaterDialog(tk.Toplevel):
         is_ar = self.is_ar
         if hasattr(self.app, "expand_video_button"):
             try:
-                self.expand_video_button.configure(text="⛶ تكبير" if is_ar else "⛶ Fullscreen")
+                self.app.expand_video_button.configure(text="⛶ تكبير" if is_ar else "⛶ Fullscreen")
             except Exception:
                 pass
 

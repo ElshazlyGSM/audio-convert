@@ -26,6 +26,7 @@ from .branding import (
     BANNER_BG_COLORS,
     BANNER_TEXT_COLORS,
     AVAILABLE_FONTS,
+    AVAILABLE_FONT_NAMES,
     generate_title_banner_image,
     render_text_card_pil,
     generate_text_overlay_image,

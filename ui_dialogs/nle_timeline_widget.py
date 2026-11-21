@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from video_studio.arabic_support import prepare_arabic_for_rendering
 from video_studio.icons_library import ICON_PRESETS
@@ -196,6 +196,8 @@ class DaVinciTimelinePanel(ttk.Frame):
         self._drag_multi_origins: Dict[Tuple[str, int], Any] = {}
         self._hover_blade_sec: Optional[float] = None
         self._snap_guide_sec: Optional[float] = None
+        self._snap_guide_line_id: Optional[int] = None
+        self.snap_enabled: bool = True
         self._item_hit_boxes: List[Tuple[str, int, float, float, float, float]] = []
         self._anim_hit_boxes: List[Tuple[str, str, int, float, float, float, float, float, float]] = []
         self._drag_anim_orig_dur: float = 0.5
@@ -294,8 +296,21 @@ class DaVinciTimelinePanel(ttk.Frame):
             font=("Segoe UI", 8, "bold"),
             cursor="hand2",
         )
-        self.btn_link_toggle.pack(side="left", padx=(0, 4))
+        self.btn_link_toggle.pack(side="left", padx=(0, 2))
         self._update_link_button()
+
+        self.btn_magnet = tk.Button(
+            bar,
+            command=self.toggle_snapping,
+            relief="flat",
+            bd=0,
+            padx=7,
+            pady=2,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
+        )
+        self.btn_magnet.pack(side="left", padx=(0, 4))
+        self._update_magnet_button()
 
         tk.Frame(bar, bg="#30363d", width=1, height=18).pack(side="left", padx=3)
 
@@ -306,8 +321,8 @@ class DaVinciTimelinePanel(ttk.Frame):
         self.btn_paste = self._mk_bar_btn(bar, self.paste_at_playhead, bg="#1b382b", fg="#7ee787")
         self.btn_close_gaps = self._mk_bar_btn(bar, self.close_all_gaps_action, bg="#1d2f42", fg="#79c0ff")
         self.btn_split_silence = self._mk_bar_btn(bar, self._show_silence_split_menu, bg="#1d3829", fg="#56d364")
-        self.btn_undo = self._mk_bar_btn(bar, self.do_undo)
-        self.btn_redo = self._mk_bar_btn(bar, self.do_redo)
+        self.btn_undo = self._mk_bar_btn(bar, self.do_undo, bg="#1a2736", fg="#79c0ff")
+        self.btn_redo = self._mk_bar_btn(bar, self.do_redo, bg="#1a2736", fg="#79c0ff")
         self.btn_shortcuts = self._mk_bar_btn(bar, self.open_shortcuts_guide, bg="#212638", fg="#a5d6ff")
 
         tk.Frame(bar, bg="#30363d", width=1, height=18).pack(side="left", padx=3)
@@ -387,15 +402,15 @@ class DaVinciTimelinePanel(ttk.Frame):
         add_tooltip(self.btn_tool_select, "أداة التحديد والتحريك (مفتاح A)", "Select Tool (Key A)")
         add_tooltip(self.btn_tool_blade, "أداة شفرة المقص لتقطيع المقاطع بالفأرة (مفتاح B)", "Blade Tool (Key B)")
         add_tooltip(self.btn_link_toggle, "ربط/فصل مسارات الفيديو والصوت (تحديد مدمج أو تحكم مستقل لكل مسار)", "Link/Unlink Video & Audio Selection")
-        add_tooltip(self.btn_split_now, "قص وتقسيم عند موضع المؤشر الحالي (Ctrl+B أو S)", "Split at Playhead (Ctrl+B)")
-        add_tooltip(self.btn_delete_sel, "حذف المقطع أو العنصر المحدد (Delete)", "Delete Selected (Delete)")
+        add_tooltip(self.btn_split_now, "قص وتقسيم عند موضع المؤشر الحالي (Ctrl+B)", "Split at Playhead (Ctrl+B)")
+        add_tooltip(self.btn_delete_sel, "حذف المقطع المحدد (Delete للضم / Backspace لترك فراغ)", "Delete Selected (Delete=Ripple, Backspace=Lift)")
         add_tooltip(self.btn_dup_sel, "تكرار العنصر المحدد", "Duplicate Selected")
         add_tooltip(self.btn_copy, "نسخ العنصر المحدد (Ctrl+C)", "Copy Selected (Ctrl+C)")
         add_tooltip(self.btn_paste, "لصق عند موضع المؤشر (Ctrl+V)", "Paste at Playhead (Ctrl+V)")
         add_tooltip(self.btn_close_gaps, "ضم وإغلاق جميع الفراغات بين المقاطع", "Close All Timeline Gaps")
         add_tooltip(self.btn_split_silence, "كشف وتقسيم السكتات في الصوت تلقائياً", "Auto Silence Detection & Split")
         add_tooltip(self.btn_undo, "تراجع عن آخر خطوة (Ctrl+Z)", "Undo (Ctrl+Z)")
-        add_tooltip(self.btn_redo, "إعادة الخطوة السابقة (Ctrl+Y)", "Redo (Ctrl+Y)")
+        add_tooltip(self.btn_redo, "إعادة الخطوة السابقة (Ctrl+Y أو Ctrl+Shift+Z)", "Redo (Ctrl+Y)")
         add_tooltip(self.btn_shortcuts, "دليل اختصارات الكيبورد والتحكم", "Keyboard Shortcuts Guide")
         add_tooltip(self.btn_add_track, "إضافة مسار إضافي جديد", "Add Timeline Track")
         add_tooltip(self.btn_compact_tracks, "تبديل وضع العرض المضغوط / الموسع للطبقات", "Toggle Compact / Expanded Tracks")
@@ -426,6 +441,20 @@ class DaVinciTimelinePanel(ttk.Frame):
         )
         self.zoom_scale.pack(side="right", padx=2)
         add_tooltip(self.zoom_scale, "شريط تكبير وتصغير التايم لاين", "Timeline Zoom Slider")
+
+        def _jump_zoom(event):
+            try:
+                w = float(self.zoom_scale.winfo_width())
+                v_from = float(self.zoom_scale.cget("from"))
+                v_to = float(self.zoom_scale.cget("to"))
+                frac = max(0.0, min(1.0, float(event.x) / w)) if w > 1.0 else 0.0
+                val = v_from + frac * (v_to - v_from)
+                self.zoom_scale.set(val)
+                return "break"
+            except Exception:
+                pass
+        self.zoom_scale.bind("<Button-1>", _jump_zoom, add=False)
+        self.zoom_scale.bind("<B1-Motion>", _jump_zoom, add=False)
 
         self.btn_zoom_out = self._mk_small_zoom_btn(bar, "➖", lambda: self.step_zoom(1.0 / 1.45))
         self.btn_zoom_out.pack(side="right", padx=1)
@@ -465,6 +494,16 @@ class DaVinciTimelinePanel(ttk.Frame):
         self.canvas.bind("<Alt-MouseWheel>", self._on_zoom_mousewheel)
         self.canvas.bind("<Control-MouseWheel>", self._on_zoom_mousewheel)
         self.canvas.bind("<Key>", self._on_canvas_key)
+
+        # Suppress Windows native system menu loop on canvas Alt key events
+        def _suppress_canvas_alt(e):
+            return "break"
+
+        for a_seq in ("<Alt_L>", "<Alt_R>", "<KeyRelease-Alt_L>", "<KeyRelease-Alt_R>"):
+            try:
+                self.canvas.bind(a_seq, _suppress_canvas_alt)
+            except Exception:
+                pass
 
         self.apply_language()
         self._refresh_tool_buttons()
@@ -536,12 +575,45 @@ class DaVinciTimelinePanel(ttk.Frame):
                 activeforeground="#ffffff",
             )
 
+    def toggle_snapping(self):
+        self.snap_enabled = not getattr(self, "snap_enabled", True)
+        self._update_magnet_button()
+        ar = self._is_ar()
+        if self.snap_enabled:
+            self.show_hud_toast("🧲 تم تفعيل المغناطيس التلقائي (محاذاة العناصر والمؤشر)" if ar else "🧲 Magnetic Snapping ON")
+        else:
+            self.show_hud_toast("🧲 تم تعطيل المغناطيس (حركة حرة بدون محاذاة)" if ar else "🧲 Magnetic Snapping OFF")
+        self.redraw()
+
+    def _update_magnet_button(self):
+        if not hasattr(self, "btn_magnet"):
+            return
+        ar = self._is_ar()
+        is_snap = getattr(self, "snap_enabled", True)
+        if is_snap:
+            self.btn_magnet.configure(
+                text="🧲 " + ("مغناطيس" if ar else "Snap [N]"),
+                bg="#1a3455",
+                fg="#58a6ff",
+                activebackground="#264c7c",
+                activeforeground="#ffffff",
+            )
+        else:
+            self.btn_magnet.configure(
+                text="🧲 " + ("معطل" if ar else "Snap Off"),
+                bg="#2d2d35",
+                fg="#8b949e",
+                activebackground="#3e3e48",
+                activeforeground="#c9d1d9",
+            )
+
     def apply_language(self):
         ar = self._is_ar()
         self.btn_tool_select.configure(text="🖱️ تحديد (A)" if ar else "🖱️ Select (A)")
         self.btn_tool_blade.configure(text="✂️ مقص (B)" if ar else "✂️ Blade (B)")
         self._update_link_button()
-        self.btn_split_now.configure(text="✂️ قص (S)" if ar else "✂️ Split (S)")
+        self._update_magnet_button()
+        self.btn_split_now.configure(text="✂️ قص" if ar else "✂️ Split")
         self.btn_delete_sel.configure(text="🗑️ حذف" if ar else "🗑️ Delete")
         self.btn_dup_sel.configure(text="📋 تكرار" if ar else "📋 Dup")
         if hasattr(self, "btn_copy"):
@@ -550,8 +622,8 @@ class DaVinciTimelinePanel(ttk.Frame):
             self.btn_paste.configure(text="📌 لصق" if ar else "📌 Paste")
         self.btn_close_gaps.configure(text="🧲 ضم الفجوات" if ar else "🧲 Close Gaps")
         self.btn_split_silence.configure(text="⚡ فصل السكتات" if ar else "⚡ Split Silences")
-        self.btn_undo.configure(text="↩️" if ar else "↩️ Undo")
-        self.btn_redo.configure(text="↪️" if ar else "↪️ Redo")
+        self.btn_undo.configure(text="↶ تراجع" if ar else "↶ Undo")
+        self.btn_redo.configure(text="↷ إعادة" if ar else "↷ Redo")
         if hasattr(self, "btn_shortcuts"):
             self.btn_shortcuts.configure(text="💡 الاختصارات" if ar else "💡 Shortcuts")
         if hasattr(self, "btn_add_track"):
@@ -916,6 +988,17 @@ class DaVinciTimelinePanel(ttk.Frame):
         else:
             c.itemconfigure(self._playhead_line_id, state="hidden")
             c.itemconfigure(self._playhead_cap_id, state="hidden")
+
+        if getattr(self, "_snap_guide_line_id", None) is not None:
+            if self._snap_guide_sec is not None:
+                gx = self.HEADER_W + (self._snap_guide_sec / tot_dur) * tot_px - cached_scroll
+                if self.HEADER_W <= gx <= cw:
+                    c.coords(self._snap_guide_line_id, gx, self.RULER_H, gx, tracks_bottom_y)
+                    c.itemconfigure(self._snap_guide_line_id, state="normal")
+                else:
+                    c.itemconfigure(self._snap_guide_line_id, state="hidden")
+            else:
+                c.itemconfigure(self._snap_guide_line_id, state="hidden")
         return True
 
     def _update_blade_preview_fast(self) -> bool:
@@ -1030,7 +1113,7 @@ class DaVinciTimelinePanel(ttk.Frame):
         new_z = self._slider_to_zoom(float(val))
         self._syncing_zoom_slider = True
         try:
-            self._apply_zoom_around(new_z, self.playhead_sec)
+            self._apply_zoom_around(new_z, anchor_sec=self.playhead_sec, center_in_view=True)
         finally:
             self._syncing_zoom_slider = False
         if hasattr(self, "lbl_zoom"):
@@ -1041,7 +1124,7 @@ class DaVinciTimelinePanel(ttk.Frame):
     def step_zoom(self, factor: float):
         mz = self._max_zoom()
         new_z = max(1.0, min(mz, self.zoom_factor * factor))
-        self._apply_zoom_around(new_z, self.playhead_sec)
+        self._apply_zoom_around(new_z, anchor_sec=self.playhead_sec, center_in_view=True)
         self._sync_zoom_ui_indicator()
 
     def zoom_to_cut(self):
@@ -1062,14 +1145,28 @@ class DaVinciTimelinePanel(ttk.Frame):
         self._sync_zoom_ui_indicator()
         self.redraw()
 
-    def _apply_zoom_around(self, new_z: float, anchor_sec: float):
+    def _apply_zoom_around(self, new_z: float, anchor_sec: Optional[float] = None, center_in_view: bool = False):
         tot_dur = max(0.1, self.nle.total_duration)
+        if anchor_sec is None:
+            anchor_sec = getattr(self, "playhead_sec", 0.0)
+        anchor_sec = max(0.0, min(tot_dur, float(anchor_sec)))
         vw, old_tot_px = self._viewport_metrics()
-        anchor_screen_x = self._sec_to_x(anchor_sec, tot_dur, old_tot_px)
+
+        cur_screen_x = self._sec_to_x(anchor_sec, tot_dur, old_tot_px)
+
+        # If center_in_view requested or anchor is outside/near viewport margins:
+        # Keep anchor centered right in front of the user (vw * 0.50)!
+        is_outside = (cur_screen_x < self.HEADER_W + 30) or (cur_screen_x > self.HEADER_W + vw - 30)
+        if center_in_view or is_outside:
+            target_screen_x = self.HEADER_W + (vw * 0.50)
+        else:
+            target_screen_x = cur_screen_x
+
         self.zoom_factor = max(1.0, min(self._max_zoom(), new_z))
         new_tot_px = max(vw, vw * self.zoom_factor)
-        desired_scroll = (anchor_sec / tot_dur) * new_tot_px - (anchor_screen_x - self.HEADER_W)
-        self.scroll_px = max(0.0, min(max(0.0, new_tot_px - vw), desired_scroll))
+        desired_scroll = (anchor_sec / tot_dur) * new_tot_px - (target_screen_x - self.HEADER_W)
+        max_sc = max(0.0, new_tot_px - vw)
+        self.scroll_px = max(0.0, min(max_sc, desired_scroll))
         self.redraw()
 
     def _on_hscroll(self, *args):
@@ -1134,14 +1231,14 @@ class DaVinciTimelinePanel(ttk.Frame):
         return is_ctrl or is_alt
 
     def _on_zoom_mousewheel(self, event):
-        anchor_s = self._x_to_sec(max(self.HEADER_W, event.x))
-        factor = 1.28 if event.delta > 0 else (1.0 / 1.28)
+        factor = 1.25 if event.delta > 0 else (1.0 / 1.25)
         new_z = max(1.0, min(self._max_zoom(), self.zoom_factor * factor))
-        self._apply_zoom_around(new_z, anchor_s)
+        # Always focus on current playhead position ("المكان اللي أنا فيه") so it stays centered right in front of the user
+        self._apply_zoom_around(new_z, anchor_sec=self.playhead_sec, center_in_view=True)
         self._sync_zoom_ui_indicator()
 
     def _on_plain_mousewheel(self, event):
-        if self._is_zoom_wheel(event):
+        if self._is_zoom_wheel(event) or event.y <= self.RULER_H:
             self._on_zoom_mousewheel(event)
             return
 
@@ -1170,11 +1267,25 @@ class DaVinciTimelinePanel(ttk.Frame):
         k = (event.keysym or "").lower()
         kc = getattr(event, "keycode", 0)
         ctrl = bool(event.state & 0x0004)
+        shift = bool(event.state & 0x0001)
+
         is_b = (kc == 66) or (k in ("b", "arabic_laa", "arabic_lam_alef", "\u0644\u0627", "\u0644"))
         is_s = (kc == 83) or (k in ("s", "arabic_seen", "seen", "\u0633"))
         is_a = (kc == 65) or (k in ("a", "arabic_sheen", "sheen", "\u0634"))
+        is_d = (kc == 68) or (k in ("d", "arabic_yeh", "yeh", "\u064a"))
         is_c = (kc == 67) or (k in ("c", "arabic_hamza_on_ya", "hamza_on_ya", "\u0626"))
         is_v = (kc == 86) or (k in ("v", "arabic_ra", "ra", "\u0631"))
+        is_n = (kc == 78) or (k in ("n", "arabic_noon", "noon", "\u0646"))
+        is_z = (kc == 90) or (k in ("z", "arabic_yeh_hamzaabove", "yeh_hamzaabove", "\u0626"))
+        is_y = (kc == 89) or (k in ("y", "arabic_ghain", "ghain", "\u063a"))
+
+        # Undo / Redo shortcuts on timeline
+        if ctrl and ((shift and is_z) or is_y):
+            self.do_redo()
+            return "break"
+        if ctrl and is_z:
+            self.do_undo()
+            return "break"
 
         if ctrl and is_c:
             self.copy_selected()
@@ -1185,18 +1296,57 @@ class DaVinciTimelinePanel(ttk.Frame):
         if ctrl and is_a:
             self.select_all_items()
             return "break"
-        if (ctrl and is_b) or is_s:
+        if ctrl and is_b:
             self.split_at_playhead()
             return "break"
         if not ctrl and is_b:
             self.set_tool_mode("blade")
             return "break"
-        if not ctrl and is_a:
-            self.set_tool_mode("select")
+        if not ctrl and is_n:
+            self.toggle_snapping()
             return "break"
-        if k in ("delete", "backspace") or kc in (46, 8):
-            self.delete_selected()
+        if k == "delete" or kc == 46:
+            self.delete_selected(ripple=True)
             return "break"
+        if k == "backspace" or kc == 8:
+            self.delete_selected(ripple=False)
+            return "break"
+
+        # Playback speed & transport controls (A, S, D, Space)
+        if not ctrl:
+            if is_a:
+                cb = getattr(self, "on_speed_step_request", None)
+                if cb and callable(cb):
+                    cb(-1)
+                    return "break"
+                app = getattr(self, "master", None)
+                while app:
+                    if hasattr(app, "adjust_playback_speed_step"):
+                        app.adjust_playback_speed_step(-1)
+                        return "break"
+                    app = getattr(app, "master", None)
+            elif is_s or k == "space" or kc == 32:
+                cb = getattr(self, "on_play_pause_request", None)
+                if cb and callable(cb):
+                    cb()
+                    return "break"
+                app = getattr(self, "master", None)
+                while app:
+                    if hasattr(app, "toggle_play_pause"):
+                        app.toggle_play_pause()
+                        return "break"
+                    app = getattr(app, "master", None)
+            elif is_d:
+                cb = getattr(self, "on_speed_step_request", None)
+                if cb and callable(cb):
+                    cb(1)
+                    return "break"
+                app = getattr(self, "master", None)
+                while app:
+                    if hasattr(app, "adjust_playback_speed_step"):
+                        app.adjust_playback_speed_step(1)
+                        return "break"
+                    app = getattr(app, "master", None)
 
     # ------------------------------------------------------------------
     # Actions: Split, Delete, Duplicate, Undo, Redo
@@ -1229,7 +1379,7 @@ class DaVinciTimelinePanel(ttk.Frame):
             self.on_modified()
             self.redraw()
 
-    def delete_selected(self):
+    def delete_selected(self, ripple: Optional[bool] = None):
         targets = set(self.selected_items) if self.selected_items else (set([self.selected_ref]) if self.selected_ref else set())
         if not targets:
             return
@@ -1265,6 +1415,7 @@ class DaVinciTimelinePanel(ttk.Frame):
             self.redraw()
             return
 
+        do_ripple = self.nle.ripple_mode if ripple is None else bool(ripple)
         self.nle.push_undo()
         by_track: Dict[str, List[int]] = {}
         clip_indices: List[int] = []
@@ -1290,20 +1441,41 @@ class DaVinciTimelinePanel(ttk.Frame):
                     t_list.pop(idx)
 
         # Delete clips from highest index to lowest
+        deleted_count = 0
         for c_idx in sorted(set(clip_indices), reverse=True):
             if 0 <= c_idx < len(self.nle.clips):
                 if len(self.nle.clips) > 1:
                     removed = self.nle.clips.pop(c_idx)
                     removed_dur = float(removed.get("tl_dur", 0.0))
-                    if self.nle.ripple_mode and removed_dur > 0:
+                    removed_start = float(removed.get("tl_start", 0.0))
+                    deleted_count += 1
+                    if do_ripple and removed_dur > 0:
                         for j in range(c_idx, len(self.nle.clips)):
                             self.nle.clips[j]["tl_start"] = round(max(0.0, float(self.nle.clips[j].get("tl_start", 0.0)) - removed_dur), 3)
+
+                        new_tot = self.nle.total_duration
+                        for track_list in (self.nle.media_items, self.nle.text_items, self.nle.logo_items):
+                            for it in track_list:
+                                if it.get("full_duration", False):
+                                    continue
+                                s = float(it.get("start_sec", 0.0))
+                                e = float(it.get("end_sec", 5.0))
+                                if s >= removed_start + removed_dur:
+                                    it["start_sec"] = round(max(0.0, s - removed_dur), 2)
+                                    it["end_sec"] = round(max(it["start_sec"] + 0.3, e - removed_dur), 2)
+                                elif e > removed_start:
+                                    it["end_sec"] = round(min(new_tot, max(s + 0.3, e - min(removed_dur, e - removed_start))), 2)
 
         self.nle.recompute_timeline(pack_gaps=False)
         self.selected_items.clear()
         self.selected_clip_indices.clear()
         self.selected_ref = ("clip", 0) if self.nle.clips else None
         self.playhead_sec = min(self.playhead_sec, self.nle.total_duration)
+        if deleted_count > 0:
+            if do_ripple:
+                self.show_hud_toast("🗑️ تم حذف المقطع وضم التايم لاين (Ripple Delete)" if ar else "🗑️ Ripple Delete (Timeline closed)")
+            else:
+                self.show_hud_toast("🗑️ تم حذف المقطع وترك مكانه فارغاً (Lift Delete)" if ar else "🗑️ Lift Delete (Gap preserved)")
         self.on_select(self.selected_ref)
         self.on_modified()
         self.redraw()
@@ -1825,8 +1997,8 @@ class DaVinciTimelinePanel(ttk.Frame):
         # Update undo/redo & gaps visual state
         can_u = self.can_undo_fn() if (hasattr(self, "can_undo_fn") and callable(self.can_undo_fn)) else self.nle.can_undo()
         can_r = self.can_redo_fn() if (hasattr(self, "can_redo_fn") and callable(self.can_redo_fn)) else self.nle.can_redo()
-        self.btn_undo.configure(fg="#e6edf3" if can_u else "#555d69")
-        self.btn_redo.configure(fg="#e6edf3" if can_r else "#555d69")
+        self.btn_undo.configure(fg="#79c0ff" if can_u else "#555d69", bg="#1a2736" if can_u else "#161920")
+        self.btn_redo.configure(fg="#79c0ff" if can_r else "#555d69", bg="#1a2736" if can_r else "#161920")
         has_gaps = bool(self.nle.get_timeline_gaps())
         self.btn_close_gaps.configure(fg="#79c0ff" if has_gaps else "#555d69")
 
@@ -2257,10 +2429,12 @@ class DaVinciTimelinePanel(ttk.Frame):
                         )
 
         # 5. Magnetic Snap Guide Line
+        self._snap_guide_line_id = c.create_line(0, self.RULER_H, 0, cur_y, fill="#00e5ff", width=2, dash=(5, 3), state="hidden")
         if self._snap_guide_sec is not None:
             sx = self._sec_to_x(self._snap_guide_sec, tot_dur, tot_px)
             if self.HEADER_W <= sx <= cw:
-                c.create_line(sx, self.RULER_H, sx, cur_y, fill="#00e5ff", width=1, dash=(4, 2))
+                c.coords(self._snap_guide_line_id, sx, self.RULER_H, sx, cur_y)
+                c.itemconfigure(self._snap_guide_line_id, state="normal")
 
         # 6. Hover Blade / Razor Split Preview Items (kept persistent for O(1) hover updates)
         self._blade_line_id = c.create_line(0, self.RULER_H, 0, cur_y, fill="#ffd700", width=2, dash=(5, 3), state="hidden")
@@ -2378,7 +2552,8 @@ class DaVinciTimelinePanel(ttk.Frame):
             return f"🎵 {nm} ({vol}%){mut}"
         if tkey.startswith("TXT") or tkey == "V3":
             raw = str(item.get("text", "")).strip() or ("نص" if ar else "Text")
-            return f"T+ {prepare_arabic_for_rendering(raw)}"
+            single_line = " ⁞ ".join(ln.strip() for ln in raw.splitlines() if ln.strip()) or raw
+            return f"T+ {single_line}"
         if tkey.startswith("LOG") or tkey == "V4":
             p = str(item.get("path", "")).strip()
             nm = Path(p).name if p else ("الشعار" if ar else "Logo")
@@ -2465,12 +2640,20 @@ class DaVinciTimelinePanel(ttk.Frame):
 
         return None, "none"
 
-    def _snap_time(self, raw_sec: float, ignore_ref: Optional[Tuple[str, int]] = None) -> Tuple[float, Optional[float]]:
+    def _snap_time(self, raw_sec: float, ignore_ref: Optional[Union[Tuple, str]] = None) -> Tuple[float, Optional[float]]:
+        if not getattr(self, "snap_enabled", True):
+            return raw_sec, None
+
         tot_dur = max(0.3, self.nle.total_duration)
         _vw, tot_px = self._viewport_metrics()
-        thresh_sec = 6.5 * (tot_dur / max(1.0, tot_px))
+        # Increased magnetic snap radius (20 pixels on canvas, min 0.14 sec)
+        thresh_sec = max(0.14, 20.0 * (tot_dur / max(1.0, tot_px)))
 
-        candidates = [0.0, tot_dur, self.playhead_sec]
+        candidates = [0.0, tot_dur]
+        if ignore_ref != "playhead":
+            candidates.append(self.playhead_sec)
+
+        # 1. Video & Audio Clips (V1, A1)
         for idx, c in enumerate(self.nle.clips):
             if ignore_ref in (("clip", idx), ("V1_clip", idx)):
                 pass
@@ -2486,6 +2669,50 @@ class DaVinciTimelinePanel(ttk.Frame):
                     a_dur = float(c.get("audio_tl_dur", c.get("tl_dur", 1.0)))
                     candidates.append(a_s)
                     candidates.append(a_s + a_dur)
+
+        # 2. V2 Media / Images
+        for idx, it in enumerate(getattr(self.nle, "media_items", [])):
+            if ignore_ref == ("V2", idx):
+                continue
+            s = float(it.get("start_sec", 0.0))
+            e = float(it.get("end_sec", s + 1.0))
+            candidates.append(s)
+            candidates.append(e)
+            dur_in = float(it.get("anim_dur_in", it.get("anim_duration", 0.5)))
+            dur_out = float(it.get("anim_dur_out", it.get("anim_duration", 0.5)))
+            if it.get("anim_in", "none") != "none" and dur_in > 0:
+                candidates.append(s + dur_in)
+            if it.get("anim_out", "none") != "none" and dur_out > 0:
+                candidates.append(e - dur_out)
+
+        # 3. V3 Text Items
+        for idx, it in enumerate(getattr(self.nle, "text_items", [])):
+            if ignore_ref == ("V3", idx):
+                continue
+            s = float(it.get("start_sec", 0.0))
+            e = float(it.get("end_sec", s + 1.0))
+            candidates.append(s)
+            candidates.append(e)
+            dur_in = float(it.get("anim_dur_in", it.get("anim_duration", 0.5)))
+            dur_out = float(it.get("anim_dur_out", it.get("anim_duration", 0.5)))
+            if it.get("anim_in", "none") != "none" and dur_in > 0:
+                candidates.append(s + dur_in)
+            if it.get("anim_out", "none") != "none" and dur_out > 0:
+                candidates.append(e - dur_out)
+
+        # 4. V4 Logo Items
+        for idx, it in enumerate(getattr(self.nle, "logo_items", [])):
+            if ignore_ref == ("V4", idx):
+                continue
+            candidates.append(float(it.get("start_sec", 0.0)))
+            candidates.append(float(it.get("end_sec", float(it.get("start_sec", 0.0)) + 1.0)))
+
+        # 5. A2 Audio Items
+        for idx, it in enumerate(getattr(self.nle, "audio_items", [])):
+            if ignore_ref == ("A2", idx):
+                continue
+            candidates.append(float(it.get("start_sec", 0.0)))
+            candidates.append(float(it.get("end_sec", float(it.get("start_sec", 0.0)) + 1.0)))
 
         best_d = thresh_sec
         snapped = raw_sec
@@ -2605,7 +2832,7 @@ class DaVinciTimelinePanel(ttk.Frame):
                     self._drag_track_key = tkey
                     self._drag_start_y = my
                     self._drag_start_x = mx
-                    self.canvas.configure(cursor="sb_v_double_arrow")
+                    self.canvas.configure(cursor="arrow")
             return
 
         tot_dur = max(0.3, self.nle.total_duration)
@@ -2615,9 +2842,15 @@ class DaVinciTimelinePanel(ttk.Frame):
         px = self._sec_to_x(self.playhead_sec, tot_dur, tot_px)
 
         # 2. Ruler or Red Playhead Needle -> Scrub Playhead (O(1) update)
-        if my <= self.RULER_H or abs(mx - px) <= 8:
+        if my <= self.RULER_H or abs(mx - px) <= 14:
             self._drag_action = "scrub"
-            sec = self._x_to_sec(mx)
+            raw_sec = self._x_to_sec(mx)
+            if getattr(self, "snap_enabled", True):
+                sec, guide = self._snap_time(raw_sec, ignore_ref="playhead")
+                self._snap_guide_sec = guide
+            else:
+                sec = raw_sec
+                self._snap_guide_sec = None
             self.playhead_sec = sec
             if not self._update_playhead_fast():
                 self.redraw()
@@ -2880,7 +3113,13 @@ class DaVinciTimelinePanel(ttk.Frame):
             return
 
         if self._drag_action == "scrub":
-            sec = self._x_to_sec(max(self.HEADER_W, mx))
+            raw_sec = self._x_to_sec(max(self.HEADER_W, mx))
+            if getattr(self, "snap_enabled", True):
+                sec, guide = self._snap_time(raw_sec, ignore_ref="playhead")
+                self._snap_guide_sec = guide
+            else:
+                sec = raw_sec
+                self._snap_guide_sec = None
             self.playhead_sec = sec
             if not self._update_playhead_fast():
                 self.redraw()
@@ -3137,7 +3376,12 @@ class DaVinciTimelinePanel(ttk.Frame):
         elif act == "marquee":
             self.canvas.delete("marquee_box")
             if not self._drag_moved:
-                sec = self._x_to_sec(max(self.HEADER_W, event.x))
+                raw_sec = self._x_to_sec(max(self.HEADER_W, event.x))
+                if getattr(self, "snap_enabled", True):
+                    sec, _ = self._snap_time(raw_sec, ignore_ref="playhead")
+                else:
+                    sec = raw_sec
+                self._snap_guide_sec = None
                 self.playhead_sec = sec
                 self.redraw()
                 self.on_scrub(sec, True)
@@ -3151,12 +3395,22 @@ class DaVinciTimelinePanel(ttk.Frame):
             self.redraw()
             return
         elif act == "scrub":
-            sec = self._x_to_sec(max(self.HEADER_W, event.x))
+            raw_sec = self._x_to_sec(max(self.HEADER_W, event.x))
+            if getattr(self, "snap_enabled", True):
+                sec, _ = self._snap_time(raw_sec, ignore_ref="playhead")
+            else:
+                sec = raw_sec
+            self._snap_guide_sec = None
             self.playhead_sec = sec
             self.redraw()
             self.on_scrub(sec, True)
         elif act == "move_or_click_clip" and not self._drag_moved:
-            sec = self._x_to_sec(max(self.HEADER_W, event.x))
+            raw_sec = self._x_to_sec(max(self.HEADER_W, event.x))
+            if getattr(self, "snap_enabled", True):
+                sec, _ = self._snap_time(raw_sec, ignore_ref="playhead")
+            else:
+                sec = raw_sec
+            self._snap_guide_sec = None
             self.playhead_sec = sec
             self.redraw()
             self.on_scrub(sec, True)
@@ -3243,7 +3497,7 @@ class DaVinciTimelinePanel(ttk.Frame):
                     tip.show(txt_ar, txt_en, event.x_root, event.y_root)
             else:
                 # Track header label (reorder drag handle)
-                self.canvas.configure(cursor="sb_v_double_arrow")
+                self.canvas.configure(cursor="arrow")
                 txt_ar = f"↕️ اضغط واسحب للأعلى أو للأسفل لتغيير ترتيب مسار ({lbl})\n💡 أو انقر بزر الفأرة الأيمن لخيارات الطبقة"
                 txt_en = f"↕️ Click and Drag Up/Down to reorder track ({lbl})\n💡 Or Right-click for track options"
                 if tip:
@@ -3296,7 +3550,7 @@ class DaVinciTimelinePanel(ttk.Frame):
 
         # 4. Blade / Razor Mode
         if self.tool_mode == "blade":
-            self.canvas.configure(cursor="crosshair")
+            self.canvas.configure(cursor="arrow")
             sec = self._x_to_sec(mx)
             self._hover_blade_sec = sec
             if not self._update_blade_preview_fast():
@@ -3366,7 +3620,7 @@ class DaVinciTimelinePanel(ttk.Frame):
                     tip.show(txt_ar, txt_en, event.x_root, event.y_root)
                 return
 
-            self.canvas.configure(cursor="fleur")
+            self.canvas.configure(cursor="arrow")
             if kind in ("clip", "V1_clip", "A1_clip"):
                 cl = self.nle.clips[idx] if (0 <= idx < len(self.nle.clips)) else None
                 if cl:
@@ -3825,8 +4079,12 @@ class DaVinciTimelinePanel(ttk.Frame):
 
                     menu.add_command(label="▶ " + ("معاينة الحركة فوراً" if ar else "Preview Animation Now"), command=_tl_quick_preview)
             menu.add_command(
-                label="🗑️ " + ("حذف المحدد" if ar else "Delete Selected"),
-                command=self.delete_selected,
+                label="🗑️ " + ("حذف مع ضم التايم لاين (Delete)" if ar else "Ripple Delete (Delete)"),
+                command=lambda: self.delete_selected(ripple=True),
+            )
+            menu.add_command(
+                label="⌫ " + ("حذف وترك مكان فارغ (Backspace)" if ar else "Lift Delete (Backspace)"),
+                command=lambda: self.delete_selected(ripple=False),
             )
         if self.on_split_silences:
             menu.add_separator()

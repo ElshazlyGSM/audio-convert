@@ -213,7 +213,7 @@ class ColorTheaterDialog(tk.Toplevel):
         # Check if hovering near the split line
         is_near_split = (abs(event.x - split_canvas_x) <= 16) and (self._img_y0 - 20 <= event.y <= self._img_y0 + self._img_h + 20)
         if is_near_split:
-            self.canvas.config(cursor="sb_h_double_arrow")
+            self.canvas.config(cursor="arrow")
         elif not self._dragging:
             self.canvas.config(cursor="")
 
@@ -226,7 +226,7 @@ class ColorTheaterDialog(tk.Toplevel):
 
         # Start dragging anywhere inside canvas or near split line
         self._dragging = True
-        self.canvas.config(cursor="sb_h_double_arrow")
+        self.canvas.config(cursor="arrow")
         ratio = (event.x - self._img_x0) / float(self._img_w)
         self._set_split_ratio(ratio)
 

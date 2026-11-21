@@ -364,7 +364,7 @@ class SubtitleStyleDialog(tk.Toplevel):
             x = cw // 2
             anchor = "center"
 
-        sample_txt = prepare_arabic_for_rendering(self.app.text("sub_preview_sample"))
+        sample_txt = self.app.text("sub_preview_sample")
         t_width = prev_font.measure(sample_txt)
         t_height = prev_font.metrics("linespace")
 

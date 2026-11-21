@@ -309,14 +309,21 @@ def _append_post_transform_overlays(
         gen_ok, cw, ch = generate_text_overlay_image(
             text=t_item.get("text"),
             output_path=banner_png,
-            bg_color_key=t_item.get("bg_color", "black"),
+            bg_color_key=t_item.get("bg_color", "transparent"),
             text_color_key=t_item.get("text_color", "white"),
-            font_size=t_item.get("font_size", 34),
-            font_name=t_item.get("font_name", "Segoe UI"),
+            font_size=t_item.get("font_size", 38),
+            font_name=t_item.get("font_name", "Cairo"),
             video_w=canvas_w,
             video_h=canvas_h,
             opacity=t_item.get("opacity", 1.0),
             rotation=t_item.get("rotation", 0.0),
+            line_spacing=float(t_item.get("line_spacing", 1.0)),
+            word_spacing=float(t_item.get("word_spacing", 0.0)),
+            align=str(t_item.get("align", "center")),
+            stroke_width=int(t_item.get("stroke_width", 0)),
+            stroke_color=str(t_item.get("stroke_color", "#000000")),
+            shadow_offset=int(t_item.get("shadow_offset", 0)),
+            shadow_color=str(t_item.get("shadow_color", "#000000")),
         )
         if gen_ok and banner_png.exists():
             temp_files.append(banner_png)

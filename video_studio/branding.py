@@ -5,6 +5,7 @@ and time-bound FFmpeg overlay filter generation.
 Developer: ahmed elshazly | Elshazly.gsm@gmail.com
 """
 
+import os
 from pathlib import Path
 from typing import Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont
@@ -51,20 +52,23 @@ BANNER_POSITIONS = {
 }
 
 BANNER_BG_COLORS = {
+    "transparent": {"label_en": "None (Transparent)", "label_ar": "بدون خلفية (شفاف)", "rgba": (0, 0, 0, 0), "hex": ""},
     "black": {"label_en": "Dark Black", "label_ar": "أسود داكن", "rgba": (20, 20, 20, 235), "hex": "#141414"},
-    "transparent": {"label_en": "Transparent (No bg)", "label_ar": "شفاف (بدون خلفية)", "rgba": (0, 0, 0, 0), "hex": ""},
     "white": {"label_en": "Crisp White", "label_ar": "أبيض ناصع", "rgba": (255, 255, 255, 240), "hex": "#FFFFFF"},
     "navy": {"label_en": "Deep Navy", "label_ar": "كحلي داكن", "rgba": (10, 25, 47, 235), "hex": "#0A192F"},
-    "red": {"label_en": "Crimson Red", "label_ar": "أحمر عناب", "rgba": (139, 0, 0, 235), "hex": "#8B0000"},
+    "red": {"label_en": "Crimson Red", "label_ar": "أحمر عنابي", "rgba": (139, 0, 0, 235), "hex": "#8B0000"},
     "gold": {"label_en": "Royal Gold", "label_ar": "ذهبي ملكي", "rgba": (218, 165, 32, 235), "hex": "#DAA520"},
     "emerald": {"label_en": "Emerald Green", "label_ar": "أخضر زمردي", "rgba": (14, 95, 60, 235), "hex": "#0E5F3C"},
     "gray": {"label_en": "Slate Gray", "label_ar": "رمادي معتم", "rgba": (45, 55, 72, 235), "hex": "#2D3748"},
 }
 
 BANNER_TEXT_COLORS = {
-    "white": {"label_en": "White", "label_ar": "أبيض", "rgba": (255, 255, 255, 255), "hex": "#FFFFFF"},
-    "yellow": {"label_en": "Yellow", "label_ar": "أصفر ذهبي", "rgba": (255, 215, 0, 255), "hex": "#FFD700"},
-    "black": {"label_en": "Black", "label_ar": "أسود", "rgba": (0, 0, 0, 255), "hex": "#000000"},
+    "espresso": {"label_en": "Dark Brown", "label_ar": "بني داكن", "rgba": (55, 34, 18, 255), "hex": "#372212"},
+    "black": {"label_en": "Pitch Black", "label_ar": "أسود نقي", "rgba": (15, 15, 15, 255), "hex": "#0F0F0F"},
+    "charcoal": {"label_en": "Charcoal Gray", "label_ar": "رمادي فحمي", "rgba": (45, 45, 45, 255), "hex": "#2D2D2D"},
+    "white": {"label_en": "Pure White", "label_ar": "أبيض ناصع", "rgba": (255, 255, 255, 255), "hex": "#FFFFFF"},
+    "yellow": {"label_en": "Golden Yellow", "label_ar": "أصفر ذهبي", "rgba": (255, 215, 0, 255), "hex": "#FFD700"},
+    "gold_warm": {"label_en": "Warm Gold", "label_ar": "ذهبي دافئ", "rgba": (230, 180, 50, 255), "hex": "#E6B432"},
     "lime": {"label_en": "Lime Green", "label_ar": "أخضر ليموني", "rgba": (57, 255, 20, 255), "hex": "#39FF14"},
     "cyan": {"label_en": "Cyan Blue", "label_ar": "أزرق سماوي", "rgba": (0, 220, 255, 255), "hex": "#00DCFF"},
     "orange": {"label_en": "Vibrant Orange", "label_ar": "برتقالي", "rgba": (255, 120, 0, 255), "hex": "#FF7800"},
@@ -72,42 +76,95 @@ BANNER_TEXT_COLORS = {
 }
 
 AVAILABLE_FONTS = [
+    ("Cairo", "Cairo-Medium.ttf"),
+    ("Cairo Bold", "Cairo-ExtraBold.ttf"),
+    ("Amiri", "Amiri-Bold.ttf"),
     ("Segoe UI", "segoeuib.ttf"),
     ("Tahoma", "tahomabd.ttf"),
-    ("Arial", "arialbd.ttf"),
+    ("Simplified Arabic", "simpbdo.ttf"),
     ("Traditional Arabic", "tradbdo.ttf"),
+    ("Sakkal Majalla", "majallab.ttf"),
+    ("Andalus", "andlso.ttf"),
+    ("Al-Dhabi", "aldhabi.ttf"),
+    ("Arabic Typesetting", "arabtype.ttf"),
+    ("Arial", "arialbd.ttf"),
     ("Calibri", "calibrib.ttf"),
     ("Impact", "impact.ttf"),
+    ("Trebuchet MS", "trebucbd.ttf"),
+    ("Georgia", "georgiab.ttf"),
+    ("Times New Roman", "timesbd.ttf"),
 ]
 
+AVAILABLE_FONT_NAMES = [f[0] for f in AVAILABLE_FONTS]
 
-def _get_font(font_name="Segoe UI", size=36):
+
+def _get_font(font_name="Cairo", size=36):
     """
-    Attempts to load a bold TrueType font from Windows font directory, falling back cleanly.
+    Attempts to load a bold TrueType font from Windows font directory or LocalAppData, falling back cleanly.
     """
-    fn_clean = (font_name or "Segoe UI").strip()
+    if isinstance(font_name, (list, tuple)) and font_name:
+        fn_clean = str(font_name[0]).strip()
+    else:
+        fn_clean = str(font_name or "Cairo").strip()
+
+    # Sanitize tuple string e.g. "('Segoe UI', 'segoeuib.ttf')"
+    if fn_clean.startswith("(") and "," in fn_clean:
+        fn_clean = fn_clean.split(",")[0].strip("() '\"")
+
+    font_dirs = [
+        Path(os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Windows\Fonts")),
+        Path("C:/Windows/Fonts"),
+    ]
+
     font_map = {k.lower(): v for k, v in AVAILABLE_FONTS}
     mapped_file = font_map.get(fn_clean.lower())
 
-    candidate_paths = []
+    # Pass 1: Search specifically for the requested font across all directories
+    specific_files = []
     if mapped_file:
-        candidate_paths.append(Path(f"C:/Windows/Fonts/{mapped_file}"))
-    candidate_paths.extend([
-        Path(f"C:/Windows/Fonts/{fn_clean.lower().replace(' ', '')}b.ttf"),
-        Path(f"C:/Windows/Fonts/{fn_clean.lower().replace(' ', '')}.ttf"),
-        Path(f"C:/Windows/Fonts/{fn_clean.lower()}.ttf"),
-        Path("C:/Windows/Fonts/segoeuib.ttf"),
-        Path("C:/Windows/Fonts/segoeui.ttf"),
-        Path("C:/Windows/Fonts/tahomabd.ttf"),
-        Path("C:/Windows/Fonts/arialbd.ttf"),
-        Path("C:/Windows/Fonts/arial.ttf"),
+        specific_files.append(mapped_file)
+    safe_name = fn_clean.lower().replace(" ", "")
+    specific_files.extend([
+        f"{fn_clean}-Medium.ttf",
+        f"{fn_clean}-Bold.ttf",
+        f"{fn_clean}-ExtraBold.ttf",
+        f"{fn_clean}-SemiBold.ttf",
+        f"{fn_clean}-Regular.ttf",
+        f"{safe_name}b.ttf",
+        f"{safe_name}.ttf",
+        f"{fn_clean.lower()}.ttf",
+        f"{fn_clean}.ttf",
     ])
-    for p in candidate_paths:
-        if p.exists():
-            try:
-                return ImageFont.truetype(str(p), size=size)
-            except Exception:
-                pass
+
+    for sc in specific_files:
+        for fd in font_dirs:
+            p = fd / sc
+            if p.exists():
+                try:
+                    return ImageFont.truetype(str(p), size=size)
+                except Exception:
+                    pass
+
+    # Pass 2: Fallbacks
+    fallback_candidates = [
+        "Cairo-Medium.ttf",
+        "Cairo-Bold.ttf",
+        "Cairo-ExtraBold.ttf",
+        "Amiri-Bold.ttf",
+        "segoeuib.ttf",
+        "segoeui.ttf",
+        "tahomabd.ttf",
+        "arialbd.ttf",
+    ]
+    for fc in fallback_candidates:
+        for fd in font_dirs:
+            p = fd / fc
+            if p.exists():
+                try:
+                    return ImageFont.truetype(str(p), size=size)
+                except Exception:
+                    pass
+
     try:
         return ImageFont.load_default()
     except Exception:
@@ -180,91 +237,203 @@ def generate_title_banner_image(
     return output_path
 
 
+def _parse_color(color_val, default=(255, 255, 255, 255), is_bg=False):
+    """
+    Parses color values cleanly from:
+    - Preset name (e.g. 'espresso', 'black', 'white', 'transparent')
+    - Hex code string (e.g. '#372212', '#ffffff')
+    - RGBA or RGB tuple/list (e.g. (255, 255, 255, 255))
+    """
+    if not color_val:
+        return (0, 0, 0, 0) if is_bg else default
+    if isinstance(color_val, (tuple, list)) and len(color_val) in (3, 4):
+        if len(color_val) == 3:
+            return (int(color_val[0]), int(color_val[1]), int(color_val[2]), 255)
+        return (int(color_val[0]), int(color_val[1]), int(color_val[2]), int(color_val[3]))
+    cv_str = str(color_val).strip()
+    if cv_str.lower() in ("transparent", "none", ""):
+        return (0, 0, 0, 0)
+    if is_bg and cv_str in BANNER_BG_COLORS:
+        return BANNER_BG_COLORS[cv_str]["rgba"]
+    if cv_str in BANNER_TEXT_COLORS:
+        return BANNER_TEXT_COLORS[cv_str]["rgba"]
+    if cv_str in BANNER_BG_COLORS:
+        return BANNER_BG_COLORS[cv_str]["rgba"]
+    if cv_str.startswith("#"):
+        h = cv_str.lstrip("#")
+        if len(h) == 3:
+            try:
+                return (int(h[0] * 2, 16), int(h[1] * 2, 16), int(h[2] * 2, 16), 235 if is_bg else 255)
+            except ValueError:
+                pass
+        elif len(h) == 6:
+            try:
+                return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), 235 if is_bg else 255)
+            except ValueError:
+                pass
+        elif len(h) == 8:
+            try:
+                return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), int(h[6:8], 16))
+            except ValueError:
+                pass
+    return default
+
+
 def render_text_card_pil(
     text: str,
-    bg_color_key: str = "black",
+    bg_color_key: str = "transparent",
     text_color_key: str = "white",
-    font_size: int = 34,
-    font_name: str = "Segoe UI",
+    font_size: int = 38,
+    font_name: str = "Cairo",
     video_w: int = 1080,
     video_h: int = 1920,
     opacity: float = 1.0,
     rotation: float = 0.0,
+    line_spacing: float = 1.0,
+    word_spacing: float = 0.0,
+    align: str = "center",
+    stroke_width: int = 0,
+    stroke_color: str = "#000000",
+    shadow_offset: int = 0,
+    shadow_color: str = "#000000",
+    **_kwargs,
 ) -> Optional[Image.Image]:
     """
     Renders a Text+ card as a PIL RGBA Image (used for both live Viewer preview and PNG export).
+    Features 2x supersampled vector rendering with Lanczos downsampling for crystal-clear Arabic typography,
+    complete multi-line word-spacing and line-spacing controls, full-palette colors, alignment, and custom stroke/shadow.
     """
     text = (text or "").strip()
     if not text:
         return None
 
-    bg_info = BANNER_BG_COLORS.get(bg_color_key, BANNER_BG_COLORS["black"])
-    fg_info = BANNER_TEXT_COLORS.get(text_color_key, BANNER_TEXT_COLORS["white"])
-    bg_rgba = bg_info["rgba"]
-    fg_rgba = fg_info["rgba"]
-    is_transparent = (bg_color_key == "transparent" or bg_rgba[3] == 0)
+    fg_rgba = _parse_color(text_color_key, default=(255, 255, 255, 255))
+    bg_rgba = _parse_color(bg_color_key, default=(0, 0, 0, 0), is_bg=True)
+    stroke_rgba = _parse_color(stroke_color, default=(0, 0, 0, 220))
+    shadow_rgba = _parse_color(shadow_color, default=(0, 0, 0, 150))
+    is_transparent = (bg_rgba[3] == 0 or str(bg_color_key).lower() in ("transparent", "none", ""))
 
-    scale_factor = max(0.22, min(2.8, video_w / 1080.0))
-    actual_font_size = max(12, min(160, int(round(float(font_size) * scale_factor))))
-    font = _get_font(font_name, actual_font_size)
+    # Calculate target font size proportional to video width
+    scale_factor = max(0.08, min(4.0, float(video_w) / 1080.0))
+    target_fs = max(4, min(300, int(round(float(font_size) * scale_factor))))
+
+    # 2x supersampling for razor-sharp vector rendering & smooth anti-aliased curves
+    SUPERSAMPLE = 2
+    render_fs = target_fs * SUPERSAMPLE
+    font = _get_font(font_name, render_fs)
 
     # Support multi-line text cleanly
     lines_raw = [ln.strip() for ln in text.splitlines() if ln.strip()] or [text]
-    shaped_lines = [prepare_arabic_for_rendering(ln) for ln in lines_raw]
-
     dummy_draw = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
-    line_sizes = []
-    for sl in shaped_lines:
-        try:
-            bbox = dummy_draw.textbbox((0, 0), sl, font=font)
-            lw = bbox[2] - bbox[0]
-            lh = bbox[3] - bbox[1]
-            y_off = bbox[1]
-        except Exception:
-            lw = len(sl) * max(8, actual_font_size // 2)
-            lh = actual_font_size
-            y_off = 0
-        line_sizes.append((sl, lw, lh, y_off))
 
-    max_lw = max(x[1] for x in line_sizes)
-    line_gap = max(4, int(actual_font_size * 0.22))
-    total_th = sum(x[2] for x in line_sizes) + line_gap * max(0, len(line_sizes) - 1)
+    extra_sp = int(round(float(word_spacing) * SUPERSAMPLE))
+    sp_box = dummy_draw.textbbox((0, 0), " ", font=font)
+    sp_w = max(2, (sp_box[2] - sp_box[0]) + extra_sp)
 
-    pad_x = max(10, int(26 * scale_factor)) if not is_transparent else max(6, int(10 * scale_factor))
-    pad_y = max(7, int(16 * scale_factor)) if not is_transparent else max(4, int(8 * scale_factor))
+    line_data = []
+    for ln in lines_raw:
+        sl = prepare_arabic_for_rendering(ln)
+        if extra_sp != 0 and " " in sl:
+            words = sl.split(" ")
+            w_boxes = [dummy_draw.textbbox((0, 0), w, font=font) for w in words]
+            w_widths = [b[2] - b[0] for b in w_boxes]
+            lw = sum(w_widths) + max(0, len(words) - 1) * sp_w
+            lh = max(b[3] - b[1] for b in w_boxes)
+            y_off = min(b[1] for b in w_boxes)
+            line_data.append(("words", words, w_widths, w_boxes, lw, lh, y_off))
+        else:
+            bb = dummy_draw.textbbox((0, 0), sl, font=font)
+            lw = bb[2] - bb[0]
+            lh = bb[3] - bb[1]
+            y_off = bb[1]
+            line_data.append(("full", sl, lw, lh, y_off))
 
-    card_w = max(32, max_lw + pad_x * 2)
-    card_h = max(22, total_th + pad_y * 2)
+    max_lw = max(ld[-3] if ld[0] == "words" else ld[2] for ld in line_data)
+    line_gap = max(2 * SUPERSAMPLE, int(render_fs * 0.25 * float(line_spacing)))
+    total_th = sum(ld[-2] if ld[0] == "words" else ld[3] for ld in line_data) + line_gap * max(0, len(line_data) - 1)
 
-    img = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
+    pad_x = (max(2, int(26 * scale_factor)) if not is_transparent else max(2, int(12 * scale_factor))) * SUPERSAMPLE
+    pad_y = (max(2, int(16 * scale_factor)) if not is_transparent else max(2, int(8 * scale_factor))) * SUPERSAMPLE
+
+    hi_w = max(32 * SUPERSAMPLE, max_lw + pad_x * 2)
+    hi_h = max(22 * SUPERSAMPLE, total_th + pad_y * 2)
+
+    img_hi = Image.new("RGBA", (hi_w, hi_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img_hi)
 
     if not is_transparent:
-        border_rgba = (255, 215, 0, 210) if bg_color_key in ("black", "navy", "emerald") else (0, 0, 0, 120)
-        bw = max(1, int(round(2 * scale_factor)))
+        border_rgba = (255, 215, 0, 210) if bg_color_key in ("black", "navy", "emerald") else None
+        bw = max(1, int(round(2 * scale_factor))) * SUPERSAMPLE
         draw.rounded_rectangle(
-            [bw, bw, card_w - bw - 1, card_h - bw - 1],
-            radius=min(18, card_h // 4),
+            [bw, bw, hi_w - bw - 1, hi_h - bw - 1],
+            radius=min(18 * SUPERSAMPLE, hi_h // 4),
             fill=bg_rgba,
             outline=border_rgba,
             width=bw,
         )
 
-    cur_y = (card_h - total_th) // 2
-    sh_off = max(1, int(round(2 * scale_factor)))
-    for sl, lw, lh, y_off in line_sizes:
-        tx = (card_w - lw) // 2
-        ty = cur_y - y_off
-        if is_transparent:
-            # Crisp dark stroke so transparent text is readable on any background
-            for ox in (-sh_off, 0, sh_off):
-                for oy in (-sh_off, 0, sh_off):
-                    if ox or oy:
-                        draw.text((tx + ox, ty + oy), sl, fill=(0, 0, 0, 230), font=font)
+    lum = 0.299 * fg_rgba[0] + 0.587 * fg_rgba[1] + 0.114 * fg_rgba[2]
+    is_dark_text = (lum < 110)
+    sw_hi = int(round(float(stroke_width) * SUPERSAMPLE))
+    sh_off_hi = int(round(float(shadow_offset) * SUPERSAMPLE))
+
+    cur_y = pad_y
+    for ld in line_data:
+        if ld[0] == "words":
+            _, words, w_widths, w_boxes, lw, lh, y_off = ld
+            if align == "center":
+                start_x = (hi_w - lw) // 2
+            elif align == "right":
+                start_x = hi_w - pad_x - lw
+            else:
+                start_x = pad_x
+
+            # 1. Shadow pass
+            if sh_off_hi > 0:
+                cx = start_x + sh_off_hi
+                for w, ww, wb in zip(words, w_widths, w_boxes):
+                    draw.text((cx, cur_y - wb[1] + sh_off_hi), w, fill=shadow_rgba, font=font)
+                    cx += ww + sp_w
+
+            # 2. Text fill & stroke pass
+            cx = start_x
+            for w, ww, wb in zip(words, w_widths, w_boxes):
+                ty = cur_y - wb[1]
+                if sw_hi > 0:
+                    draw.text((cx, ty), w, fill=fg_rgba, font=font, stroke_width=sw_hi, stroke_fill=stroke_rgba)
+                elif is_transparent and not is_dark_text:
+                    draw.text((cx, ty), w, fill=fg_rgba, font=font, stroke_width=max(1, SUPERSAMPLE // 2), stroke_fill=(0, 0, 0, 140))
+                else:
+                    draw.text((cx, ty), w, fill=fg_rgba, font=font)
+                cx += ww + sp_w
+            cur_y += lh + line_gap
+
         else:
-            draw.text((tx + sh_off, ty + sh_off), sl, fill=(0, 0, 0, 210), font=font)
-        draw.text((tx, ty), sl, fill=fg_rgba, font=font)
-        cur_y += lh + line_gap
+            _, sl, lw, lh, y_off = ld
+            if align == "center":
+                tx = (hi_w - lw) // 2
+            elif align == "right":
+                tx = hi_w - pad_x - lw
+            else:
+                tx = pad_x
+            ty = cur_y - y_off
+
+            # 1. Shadow pass
+            if sh_off_hi > 0:
+                draw.text((tx + sh_off_hi, ty + sh_off_hi), sl, fill=shadow_rgba, font=font)
+
+            # 2. Text fill & stroke pass
+            if sw_hi > 0:
+                draw.text((tx, ty), sl, fill=fg_rgba, font=font, stroke_width=sw_hi, stroke_fill=stroke_rgba)
+            elif is_transparent and not is_dark_text:
+                draw.text((tx, ty), sl, fill=fg_rgba, font=font, stroke_width=max(1, SUPERSAMPLE // 2), stroke_fill=(0, 0, 0, 140))
+            else:
+                draw.text((tx, ty), sl, fill=fg_rgba, font=font)
+            cur_y += lh + line_gap
+
+    card_w = max(16, hi_w // SUPERSAMPLE)
+    card_h = max(12, hi_h // SUPERSAMPLE)
+    img = img_hi.resize((card_w, card_h), Image.Resampling.LANCZOS)
 
     return apply_opacity_and_rotation(img, opacity=opacity, rotation_deg=rotation)
 
@@ -272,14 +441,22 @@ def render_text_card_pil(
 def generate_text_overlay_image(
     text,
     output_path,
-    bg_color_key="black",
+    bg_color_key="transparent",
     text_color_key="white",
-    font_size=34,
-    font_name="Segoe UI",
+    font_size=38,
+    font_name="Cairo",
     video_w=1080,
     video_h=1920,
     opacity=1.0,
     rotation=0.0,
+    line_spacing=1.0,
+    word_spacing=0.0,
+    align="center",
+    stroke_width=0,
+    stroke_color="#000000",
+    shadow_offset=0,
+    shadow_color="#000000",
+    **kwargs,
 ):
     """
     Generates a crystal clear, anti-aliased image card for a text overlay.
@@ -297,6 +474,14 @@ def generate_text_overlay_image(
         video_h=video_h,
         opacity=opacity,
         rotation=rotation,
+        line_spacing=line_spacing,
+        word_spacing=word_spacing,
+        align=align,
+        stroke_width=stroke_width,
+        stroke_color=stroke_color,
+        shadow_offset=shadow_offset,
+        shadow_color=shadow_color,
+        **kwargs,
     )
     if img is None:
         return None, 0, 0

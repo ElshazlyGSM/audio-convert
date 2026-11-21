@@ -29,7 +29,7 @@ class PlaybackSyncMixin:
     def _refresh_play_button(self):
         if not hasattr(self, "play_button"):
             return
-        self.play_button.configure(text="||" if self._is_playing() else "▶")
+        self.play_button.configure(text="⏸ S" if self._is_playing() else "▶ S")
 
     def _ensure_vlc_player(self):
         if vlc is None:
@@ -45,10 +45,11 @@ class PlaybackSyncMixin:
                     "--no-keyboard-events",
                     "--avcodec-hw=any",
                     "--avcodec-threads=0",
-                    "--file-caching=300",
-                    "--network-caching=300",
-                    "--disc-caching=300",
-                    "--live-caching=300",
+                    "--no-input-fast-seek",
+                    "--file-caching=100",
+                    "--network-caching=150",
+                    "--disc-caching=100",
+                    "--live-caching=100",
                 )
             except Exception:
                 self.vlc_instance = None
@@ -64,22 +65,25 @@ class PlaybackSyncMixin:
     def _attach_video_surface(self):
         if not self.media_player:
             return
-        self.update_idletasks()
-        surface = self.video_surface
-        if sys.platform.startswith("win"):
-            self.media_player.set_hwnd(surface.winfo_id())
-        elif sys.platform == "darwin":
-            self.media_player.set_nsobject(surface.winfo_id())
-        else:
-            self.media_player.set_xwindow(surface.winfo_id())
-        # If paused, refresh frame on HWND so it never stays black
+        surface = getattr(self, "video_surface", None)
+        if not surface:
+            return
         try:
-            if not self._is_playing():
-                cur_ms = self.media_player.get_time()
-                if cur_ms >= 0:
-                    self.media_player.set_time(cur_ms)
+            target_hwnd = surface.winfo_id()
         except Exception:
-            pass
+            return
+        if getattr(self, "_vlc_attached_hwnd", None) != target_hwnd:
+            self.update_idletasks()
+            self._vlc_attached_hwnd = target_hwnd
+            try:
+                if sys.platform.startswith("win"):
+                    self.media_player.set_hwnd(target_hwnd)
+                elif sys.platform == "darwin":
+                    self.media_player.set_nsobject(target_hwnd)
+                else:
+                    self.media_player.set_xwindow(target_hwnd)
+            except Exception:
+                pass
 
     def selected_playback_speed(self):
         try:
@@ -93,6 +97,55 @@ class PlaybackSyncMixin:
             return
         self.play_source_file()
 
+    PLAYBACK_SPEED_STEPS = [
+        "0.25x", "0.50x", "0.75x", "1.00x", "1.25x", "1.50x", "1.75x", "2.00x", "2.50x", "3.00x"
+    ]
+
+    def adjust_playback_speed_step(self, direction: int = 1):
+        """
+        Adjusts playback speed by stepping up (direction=+1) or down (direction=-1).
+        Updates speed_var, combobox, VLC player rate live, and shows a HUD toast.
+        """
+        steps = self.PLAYBACK_SPEED_STEPS
+        cur_str = str(self.speed_var.get()).strip() if hasattr(self, "speed_var") else "1.00x"
+        try:
+            cur_val = float(cur_str.replace("x", ""))
+        except ValueError:
+            cur_val = 1.0
+
+        step_vals = [float(s.replace("x", "")) for s in steps]
+        closest_idx = 3
+        min_diff = 999.0
+        for i, sv in enumerate(step_vals):
+            diff = abs(sv - cur_val)
+            if diff < min_diff:
+                min_diff = diff
+                closest_idx = i
+
+        new_idx = max(0, min(len(steps) - 1, closest_idx + direction))
+        new_speed_str = steps[new_idx]
+
+        if hasattr(self, "speed_var"):
+            self.speed_var.set(new_speed_str)
+        if hasattr(self, "speed_combo"):
+            try:
+                self.speed_combo.set(new_speed_str)
+            except Exception:
+                pass
+
+        if hasattr(self, "apply_playback_speed"):
+            self.apply_playback_speed()
+        elif hasattr(self, "_apply_active_clip_playback_fx"):
+            self._apply_active_clip_playback_fx()
+
+        if hasattr(self, "_save_settings"):
+            self._save_settings()
+
+        is_ar = getattr(self, "language_var", None) and self.language_var.get() == "العربية"
+        msg = f"⚡ سرعة التشغيل: {new_speed_str}" if is_ar else f"⚡ Playback Speed: {new_speed_str}"
+        if hasattr(self, "davinci_timeline") and hasattr(self.davinci_timeline, "show_hud_toast"):
+            self.davinci_timeline.show_hud_toast(msg)
+
     def _apply_active_clip_playback_fx(self, clip=None):
         if not self.media_player:
             return
@@ -102,7 +155,9 @@ class PlaybackSyncMixin:
         clip_spd = float(clip.get("speed", 1.0)) if clip else 1.0
         eff_spd = max(0.25, min(4.0, base_spd * clip_spd))
         try:
-            self.media_player.set_rate(eff_spd)
+            cur_r = self.media_player.get_rate()
+            if abs(cur_r - eff_spd) > 0.01:
+                self.media_player.set_rate(eff_spd)
         except Exception:
             pass
 
@@ -118,35 +173,40 @@ class PlaybackSyncMixin:
         except Exception:
             gain_db = 0.0
 
-        # Real-time hardware Equalizer & Preamp in VLC
-        try:
-            if vlc is not None and hasattr(vlc, "AudioEqualizer"):
-                eq = vlc.AudioEqualizer()
-                preamp = max(-20.0, min(20.0, gain_db))
-                eq.set_preamp(preamp)
+        # Real-time hardware Equalizer & Preamp in VLC (only updated if preset or gain changed)
+        enh_name = str(self.enhancement_var.get() if hasattr(self, "enhancement_var") else "Off").lower()
+        last_enh = getattr(self, "_vlc_last_eq_enh", None)
+        last_gain = getattr(self, "_vlc_last_eq_gain", None)
+        if last_enh != enh_name or last_gain != gain_db:
+            self._vlc_last_eq_enh = enh_name
+            self._vlc_last_eq_gain = gain_db
+            try:
+                if vlc is not None and hasattr(vlc, "AudioEqualizer"):
+                    eq = vlc.AudioEqualizer()
+                    preamp = max(-20.0, min(20.0, gain_db))
+                    eq.set_preamp(preamp)
 
-                enh_name = str(self.enhancement_var.get() if hasattr(self, "enhancement_var") else "Off").lower()
-                if "clearer" in enh_name or "louder" in enh_name or "podcast" in enh_name or "وضوح" in enh_name:
-                    eq.set_amp_at_index(0, -2.0)
-                    eq.set_amp_at_index(4, 3.0)
-                    eq.set_amp_at_index(5, 5.0)
-                    eq.set_amp_at_index(6, 4.0)
-                elif "bass" in enh_name or "ضخام" in enh_name:
-                    eq.set_amp_at_index(0, 6.0)
-                    eq.set_amp_at_index(1, 5.0)
-                elif "noise" in enh_name or "clean" in enh_name or "ضوضاء" in enh_name or "تنقية" in enh_name:
-                    eq.set_amp_at_index(0, -4.0)
-                    eq.set_amp_at_index(9, -7.0)
-                elif "echo" in enh_name or "صدى" in enh_name:
-                    eq.set_amp_at_index(0, -5.0)
-                    eq.set_amp_at_index(2, -3.0)
+                    if "clearer" in enh_name or "louder" in enh_name or "podcast" in enh_name or "وضوح" in enh_name:
+                        eq.set_amp_at_index(0, -2.0)
+                        eq.set_amp_at_index(4, 3.0)
+                        eq.set_amp_at_index(5, 5.0)
+                        eq.set_amp_at_index(6, 4.0)
+                    elif "bass" in enh_name or "ضخام" in enh_name:
+                        eq.set_amp_at_index(0, 6.0)
+                        eq.set_amp_at_index(1, 5.0)
+                    elif "noise" in enh_name or "clean" in enh_name or "ضوضاء" in enh_name or "تنقية" in enh_name:
+                        eq.set_amp_at_index(0, -4.0)
+                        eq.set_amp_at_index(9, -7.0)
+                    elif "echo" in enh_name or "صدى" in enh_name:
+                        eq.set_amp_at_index(0, -5.0)
+                        eq.set_amp_at_index(2, -3.0)
 
-                self.media_player.set_equalizer(eq)
-        except Exception:
-            pass
+                    self.media_player.set_equalizer(eq)
+            except Exception:
+                pass
 
         # If A1 audio track is shifted from video on timeline, media_player video output is unmuted for video,
-        # but its audio is muted so a1_audio_player handles the shifted audio cleanly
+        # but its audio is muted so a1_audio_player handles the shifted audio cleanly.
         is_a1_shifted = self._is_a1_shifted()
         if is_a1_shifted:
             try:
@@ -169,10 +229,13 @@ class PlaybackSyncMixin:
                 scale_factor = gain_mult if gain_mult < 1.0 else (1.0 + (gain_mult - 1.0) * 0.4)
                 eff_vol = int(max(0, min(200, round(base_vol * clip_vol * scale_factor))))
 
-            try:
-                self.media_player.audio_set_volume(eff_vol)
-            except Exception:
-                pass
+            last_vol = getattr(self, "_vlc_last_applied_vol", None)
+            if last_vol != eff_vol:
+                self._vlc_last_applied_vol = eff_vol
+                try:
+                    self.media_player.audio_set_volume(eff_vol)
+                except Exception:
+                    pass
 
         try:
             self.media_player.audio_set_delay(0)
@@ -205,31 +268,52 @@ class PlaybackSyncMixin:
             if self._is_playing():
                 self._refresh_play_button()
                 return
-            if state not in {vlc.State.Ended, vlc.State.Error, vlc.State.Stopped}:
-                if getattr(self, "studio_live_preview_mode", False) and self.input_path.suffix.lower() in convert.VIDEO_EXTS:
-                    self._show_studio_canvas()
-                else:
-                    self._show_vlc_surface()
+            if state not in {vlc.State.Ended, vlc.State.Error}:
                 if clip is None:
+                    self._show_studio_canvas()
                     self._in_gap_playback = True
                     self._gap_last_wall_ts = time.monotonic()
                 else:
                     self._in_gap_playback = False
                     self._seek_sync_target_sec = src_sec
                     self._seek_sync_timestamp = time.monotonic()
+                    target_ms = int(max(0.0, src_sec) * 1000)
+                    cur_vlc_ms = self.media_player.get_time() if self.media_player else -1
+                    last_set_ms = getattr(self, "_vlc_last_set_time_ms", None)
+                    # When paused on Windows, VLC get_time() returns 0. If VLC was already seeked
+                    # to target_ms while paused, DO NOT call set_time() again (which flushes VLC pipeline & freezes for 1-2.5s).
+                    if last_set_ms is not None and abs(last_set_ms - target_ms) <= 40:
+                        need_seek = False
+                    elif cur_vlc_ms > 0 and abs(cur_vlc_ms - target_ms) <= 40:
+                        need_seek = False
+                    else:
+                        need_seek = True
                     self._playback_start_src_sec = src_sec
                     self._playback_start_wall_ts = time.monotonic()
-                    self._playback_audio_started = False
-                    cur_vlc_s = (self.media_player.get_time() or 0) / 1000.0
-                    if abs(cur_vlc_s - src_sec) > 0.04:
-                        self.media_player.set_time(int(max(0.0, src_sec) * 1000))
-                        self._playback_seek_pending = True
-                    else:
-                        self._playback_seek_pending = False
+                    self._vlc_last_perf = time.perf_counter()
+                    self._vlc_last_ms = cur_vlc_ms
+                    self._vlc_clock_base_sec = src_sec
+                    self._vlc_clock_base_perf = time.perf_counter()
+                    self._vlc_smooth_sec = src_sec
+                    # Always gate playhead progression until VLC audio/video clock actually starts advancing:
+                    self._playback_seek_pending = True
+                    self._playback_seek_target_ms = target_ms
+                    self._playback_seek_target_tl = tl_sec
+                    self._playback_seek_start_ts = time.monotonic()
+                    self._playback_seek_initial_ms = cur_vlc_ms
+                    self._playback_seek_first_seen_ms = None
+                    self._playback_audio_started = True
+                    self._vlc_initial_ms = target_ms
+                    self._vlc_seek_landed_ms = target_ms
+                    self._vlc_last_set_time_ms = target_ms
+                    if need_seek:
+                        self.media_player.set_time(target_ms)
+                    try:
+                        self.media_player.set_pause(0)
+                    except Exception:
+                        pass
                     self.media_player.play()
                     self._apply_active_clip_playback_fx(clip)
-                    self.after(50, lambda c=clip: self._apply_active_clip_playback_fx(c))
-                    self.after(160, lambda c=clip: self._apply_active_clip_playback_fx(c))
                 self.apply_video_aspect_ratio()
                 self.apply_video_color_adjustments()
                 self._attach_vlc_subtitles_if_available()
@@ -263,12 +347,10 @@ class PlaybackSyncMixin:
                 self.nle_playhead_sec = src_sec
 
         self._attach_video_surface()
-        if getattr(self, "studio_live_preview_mode", False) and self.input_path and self.input_path.suffix.lower() in convert.VIDEO_EXTS:
-            self._show_studio_canvas()
-        else:
-            self._show_vlc_surface()
+        self._show_vlc_surface()
 
         media = self.vlc_instance.media_new(str(self.input_path))
+        media.add_option(":no-input-fast-seek")
         if src_sec > 0.05:
             media.add_option(f":start-time={src_sec:.3f}")
         self.media_player.set_media(media)
@@ -281,16 +363,29 @@ class PlaybackSyncMixin:
             self._in_gap_playback = False
             self._seek_sync_target_sec = src_sec
             self._seek_sync_timestamp = time.monotonic()
+            target_ms = int(max(0.0, src_sec) * 1000)
             self._playback_start_src_sec = src_sec
             self._playback_start_wall_ts = time.monotonic()
-            self._playback_audio_started = False
-            self._playback_seek_pending = True if src_sec > 0.05 else False
+            self._vlc_last_perf = time.perf_counter()
+            self._vlc_last_ms = -1
+            self._vlc_clock_base_sec = src_sec
+            self._vlc_clock_base_perf = time.perf_counter()
+            self._vlc_smooth_sec = src_sec
+            self._playback_audio_started = True
+            self._playback_seek_pending = True
+            self._playback_seek_start_ts = time.monotonic()
+            self._playback_seek_target_ms = target_ms
+            self._playback_seek_target_tl = self.nle_playhead_sec
+            self._playback_seek_initial_ms = -1
+            self._vlc_initial_ms = target_ms
+            self._vlc_seek_landed_ms = target_ms
+            self._vlc_last_set_time_ms = target_ms
+            try:
+                self.media_player.set_pause(0)
+            except Exception:
+                pass
             self.media_player.play()
-            if src_sec > 0.05:
-                self._seek_loaded_player(src_sec * 1000)
             self._apply_active_clip_playback_fx(clip)
-            self.after(50, lambda c=clip: self._apply_active_clip_playback_fx(c))
-            self.after(160, lambda c=clip: self._apply_active_clip_playback_fx(c))
 
         self.play_started_at = time.monotonic()
         self.apply_video_aspect_ratio()
@@ -308,15 +403,21 @@ class PlaybackSyncMixin:
     def pause_playback(self):
         self._is_user_paused = True
         self._in_gap_playback = False
-        self._vlc_last_ms = None
-        self._vlc_last_perf = None
-        self._vlc_smooth_sec = None
-        self._playback_audio_started = False
-        self._playback_seek_pending = False
         cur_tl = self._current_timeline_seconds() if hasattr(self, "_current_timeline_seconds") else 0.0
         c_idx, clip, cur_src = self.nle_project.timeline_to_source(cur_tl) if hasattr(self, "nle_project") else (0, None, cur_tl)
+        target_ms = int(max(0.0, cur_src) * 1000)
         self._playback_start_src_sec = cur_src
         self._playback_start_wall_ts = time.monotonic()
+        self._vlc_last_ms = target_ms
+        self._vlc_last_perf = time.perf_counter()
+        self._vlc_smooth_sec = cur_src
+        self._vlc_clock_base_sec = cur_src
+        self._vlc_clock_base_perf = time.perf_counter()
+        self._playback_audio_started = True
+        self._playback_seek_pending = False
+        self._vlc_initial_ms = target_ms
+        self._vlc_seek_landed_ms = target_ms
+        self._vlc_last_set_time_ms = target_ms
         self._cancel_playback_tick()
         if self.media_player:
             try:
@@ -341,6 +442,11 @@ class PlaybackSyncMixin:
         self._update_run_state()
         self._refresh_play_button()
         self._sync_live_video_overlay()
+        self._show_studio_canvas()
+        if clip is None:
+            self._render_player_studio_canvas()
+        else:
+            self._request_fast_preview_frame(cur_src, force=True)
 
     def stop_playback(self, reset_position=True):
         self._is_user_paused = True
@@ -350,6 +456,9 @@ class PlaybackSyncMixin:
         self._vlc_smooth_sec = None
         self._playback_audio_started = False
         self._playback_seek_pending = False
+        self._vlc_initial_ms = None
+        self._vlc_seek_landed_ms = None
+        self._vlc_last_set_time_ms = None
         self._playback_start_src_sec = 0.0
         self._playback_start_wall_ts = time.monotonic()
         self._cancel_playback_tick()
@@ -410,12 +519,25 @@ class PlaybackSyncMixin:
                 self.timeline_var.set(new_tl)
                 if hasattr(self, "davinci_timeline"):
                     self.davinci_timeline.set_playhead(new_tl, auto_follow=True)
-                self.media_player.set_time(int(max(0.0, src_sec) * 1000))
+                target_clip_ms = int(max(0.0, src_sec) * 1000)
+                self.media_player.set_time(target_clip_ms)
+                self._playback_start_src_sec = src_sec
+                self._playback_start_wall_ts = time.monotonic()
+                self._vlc_last_perf = time.perf_counter()
+                self._vlc_smooth_sec = src_sec
+                self._vlc_last_ms = target_clip_ms
+                self._vlc_last_set_time_ms = target_clip_ms
+                self._playback_seek_pending = True
+                self._playback_seek_start_ts = time.monotonic()
+                self._playback_seek_target_ms = target_clip_ms
+                self._playback_seek_target_tl = new_tl
+                self._playback_seek_initial_ms = self.media_player.get_time() if self.media_player else -1
+                self._playback_audio_started = True
                 self.media_player.play()
                 self._apply_active_clip_playback_fx(next_clip)
                 self._sync_aux_audio_playback(new_tl, True)
                 self._sync_a1_audio_playback(new_tl, True)
-                self._render_player_studio_canvas()
+                self._show_vlc_surface()
                 self._refresh_timeline_text()
                 self.playback_tick = self.after(33, self._schedule_playback_tick)
                 return
@@ -434,6 +556,7 @@ class PlaybackSyncMixin:
                     self.davinci_timeline.set_playhead(new_tl, auto_follow=True)
                 self._sync_aux_audio_playback(new_tl, True)
                 self._sync_a1_audio_playback(new_tl, True)
+                self._show_studio_canvas()
                 self._render_player_studio_canvas()
                 self._refresh_timeline_text()
                 self.playback_tick = self.after(33, self._schedule_playback_tick)
@@ -474,149 +597,160 @@ class PlaybackSyncMixin:
         current_ms = self.media_player.get_time()
         now_perf = time.perf_counter()
         now_m = time.monotonic()
-        if current_ms >= 0:
-            start_s = getattr(self, "_playback_start_src_sec", None)
-            audio_started = getattr(self, "_playback_audio_started", False)
-            seek_pending = getattr(self, "_playback_seek_pending", False)
-            start_ts = getattr(self, "_playback_start_wall_ts", now_m)
-            elapsed = max(0.0, now_m - start_ts)
-            spd = self.selected_playback_speed() if hasattr(self, "selected_playback_speed") else 1.0
-            target_ms = int((start_s if start_s is not None else 0.0) * 1000)
 
-            # Check if VLC time is stale / pre-seek
-            is_stale_time = bool(start_s is not None and start_s > 0.5 and current_ms < (target_ms - 350))
+        spd = self.selected_playback_speed() if hasattr(self, "selected_playback_speed") else 1.0
 
-            # 1. Enforce seek and hold playhead until VLC reaches target_ms
-            if is_stale_time:
-                now_seek = time.monotonic()
-                last_retry = getattr(self, "_last_seek_retry_ts", 0.0)
-                if now_seek - last_retry > 0.08:
-                    self._last_seek_retry_ts = now_seek
-                    try:
-                        self.media_player.set_time(target_ms)
-                    except Exception:
-                        pass
-                src_now = start_s
-            elif seek_pending:
-                if abs(current_ms - target_ms) <= 120 or (start_s is None and current_ms <= 120):
-                    self._playback_seek_pending = False
-                    seek_pending = False
-                elif current_ms < target_ms - 250 or current_ms > target_ms + 1000:
-                    now_seek = time.monotonic()
-                    last_retry = getattr(self, "_last_seek_retry_ts", 0.0)
-                    if now_seek - last_retry > 0.08:
-                        self._last_seek_retry_ts = now_seek
-                        try:
-                            self.media_player.set_time(target_ms)
-                        except Exception:
-                            pass
-                src_now = start_s if start_s is not None else (current_ms / 1000.0)
-            elif not audio_started:
-                # 2. Check if VLC audio has officially begun rendering beyond the start point
-                if (target_ms - 50 <= current_ms <= target_ms + 400) or (start_s is None and 10 < current_ms < 400):
-                    self._playback_audio_started = True
-                    self._vlc_last_ms = current_ms
-                    self._vlc_last_perf = now_perf
-                    self._vlc_smooth_sec = current_ms / 1000.0
-                    src_now = self._vlc_smooth_sec
-                elif elapsed > 0.40 and not is_stale_time:
-                    self._playback_audio_started = True
-                    self._vlc_last_ms = current_ms
-                    self._vlc_last_perf = now_perf
-                    self._vlc_smooth_sec = current_ms / 1000.0
-                    src_now = self._vlc_smooth_sec
-                else:
-                    # Audio hardware is still buffering: lock playhead at exact start position!
-                    src_now = start_s if start_s is not None else (current_ms / 1000.0)
+        if getattr(self, "_playback_seek_pending", False):
+            seek_target_ms = getattr(self, "_playback_seek_target_ms", 0)
+            target_tl = getattr(self, "_playback_seek_target_tl", self.nle_playhead_sec)
+            seek_start_ts = getattr(self, "_playback_seek_start_ts", now_m)
+            seek_elapsed = now_m - seek_start_ts
+            initial_ms = getattr(self, "_playback_seek_initial_ms", -1)
+
+            first_seen = getattr(self, "_playback_seek_first_seen_ms", None)
+            if current_ms > 0 and first_seen is None:
+                self._playback_seek_first_seen_ms = current_ms
+                first_seen = current_ms
+
+            # True monotonic advancement check:
+            # VLC has legitimately started presentation ONLY when:
+            # 1. media_player is actually playing, AND
+            # 2. current_ms has advanced past the start threshold (not just stagnant clock jitter)
+            is_playing = bool(self.media_player.is_playing()) if self.media_player else False
+            has_started = False
+            if is_playing and current_ms > 0:
+                if first_seen is not None and current_ms >= first_seen + 30:
+                    has_started = True
+                elif current_ms >= seek_target_ms + 40:
+                    has_started = True
+                elif initial_ms > 0 and current_ms >= initial_ms + 30:
+                    has_started = True
+
+            # Hard timeout fallback after 2.5s to prevent lockup on corrupted streams
+            timed_out = seek_elapsed > 2.5
+            has_landed = has_started or timed_out
+
+            if not has_landed:
+                self.nle_playhead_sec = target_tl
+                self.timeline_var.set(target_tl)
+                if hasattr(self, "davinci_timeline"):
+                    self.davinci_timeline.set_playhead(target_tl, auto_follow=True)
+                self._vlc_last_perf = now_perf
+                self._refresh_timeline_text(playhead_only=True)
+                self.playback_tick = self.after(16, self._schedule_playback_tick)
+                return
             else:
-                last_ms = getattr(self, "_vlc_last_ms", None)
-                if last_ms is None or current_ms != last_ms:
-                    vlc_sec = current_ms / 1000.0
-                    prev_smooth = getattr(self, "_vlc_smooth_sec", None)
-                    if prev_smooth is None or abs(vlc_sec - prev_smooth) > 0.35:
-                        self._vlc_smooth_sec = vlc_sec
-                    else:
-                        self._vlc_smooth_sec = prev_smooth * 0.20 + vlc_sec * 0.80
-                    self._vlc_last_ms = current_ms
-                    self._vlc_last_perf = now_perf
-                    src_now = self._vlc_smooth_sec
-                else:
-                    dt = (now_perf - getattr(self, "_vlc_last_perf", now_perf)) * spd
-                    dt = max(0.0, min(0.05, dt))
-                    src_now = getattr(self, "_vlc_smooth_sec", current_ms / 1000.0) + dt
+                self._playback_seek_pending = False
+                self._playback_seek_first_seen_ms = None
+                self._show_vlc_surface()
+                vlc_s = (current_ms / 1000.0) if current_ms > 0 else (seek_target_ms / 1000.0)
+                self._vlc_smooth_sec = vlc_s
+                self._vlc_last_perf = now_perf
+                self._vlc_last_ms = current_ms
+                self._vlc_last_set_time_ms = current_ms
 
-            # Absolute monotonic safety clamp: NEVER allow forward jump or backward snap below start_s!
-            if start_s is not None and elapsed < 1.0:
-                max_allowed = start_s + (elapsed * spd) + 0.05
-                src_now = max(start_s, min(max_allowed, src_now))
-            if hasattr(self, "nle_project") and self.nle_project.clips:
-                c_idx = getattr(self, "active_playback_clip_idx", 0)
-                if not (0 <= c_idx < len(self.nle_project.clips)):
-                    c_idx = 0
-                    self.active_playback_clip_idx = 0
-                cur_c = self.nle_project.clips[c_idx]
+        last_perf = getattr(self, "_vlc_last_perf", now_perf)
+        self._vlc_last_perf = now_perf
+        dt = max(0.0, min(0.08, (now_perf - last_perf) * spd))
 
-                if src_now >= cur_c["src_end"] - 0.05:
-                    if c_idx + 1 < len(self.nle_project.clips):
-                        nxt_c = self.nle_project.clips[c_idx + 1]
-                        gap = nxt_c["tl_start"] - cur_c["tl_end"]
-                        if gap >= 0.04:
-                            self.active_playback_clip_idx = c_idx + 1
-                            self._in_gap_playback = True
-                            self._gap_last_wall_ts = time.monotonic()
-                            self.nle_playhead_sec = cur_c["tl_end"]
-                            self.timeline_var.set(self.nle_playhead_sec)
-                            if hasattr(self, "davinci_timeline"):
-                                self.davinci_timeline.set_playhead(self.nle_playhead_sec, auto_follow=True)
-                            self.media_player.pause()
-                            self._render_player_studio_canvas()
-                            self._refresh_timeline_text()
-                            self.playback_tick = self.after(33, self._schedule_playback_tick)
-                            return
-                        else:
-                            self.active_playback_clip_idx = c_idx + 1
-                            if abs(nxt_c["src_start"] - src_now) > 0.11:
-                                self.media_player.set_time(int(nxt_c["src_start"] * 1000))
-                                self._playback_start_src_sec = nxt_c["src_start"]
-                                self._playback_start_wall_ts = time.monotonic()
-                                self._playback_seek_pending = True
-                                self._playback_audio_started = False
-                            self._apply_active_clip_playback_fx(nxt_c)
-                            self._sync_transform_sliders_from_state()
-                            src_now = nxt_c["src_start"]
-                            tl_now = nxt_c["tl_start"]
-                    else:
-                        tot_tl = self.nle_project.total_duration
-                        self.nle_playhead_sec = tot_tl
-                        self.timeline_var.set(tot_tl)
+        cur_smooth = getattr(self, "_vlc_smooth_sec", (current_ms / 1000.0) if current_ms > 0 else 0.0)
+        candidate = cur_smooth + dt
+
+        # High-resolution presentation lock against VLC presentation clock:
+        # HARD CLAMP: Candidate can NEVER lead VLC presentation by more than 40ms!
+        # If VLC drops frames, buffers WASAPI, or hardware decoder lags, candidate immediately clamps!
+        if current_ms > 0:
+            vlc_s = current_ms / 1000.0
+            if candidate > vlc_s + 0.040:
+                candidate = vlc_s + 0.040
+            elif candidate < vlc_s - 0.040:
+                candidate = vlc_s - 0.040
+
+        self._vlc_smooth_sec = candidate
+        src_now = candidate
+
+        if hasattr(self, "nle_project") and self.nle_project.clips:
+            c_idx = getattr(self, "active_playback_clip_idx", 0)
+            if not (0 <= c_idx < len(self.nle_project.clips)):
+                c_idx = 0
+                self.active_playback_clip_idx = 0
+            cur_c = self.nle_project.clips[c_idx]
+
+            if src_now >= cur_c["src_end"] - 0.04:
+                if c_idx + 1 < len(self.nle_project.clips):
+                    nxt_c = self.nle_project.clips[c_idx + 1]
+                    gap = nxt_c["tl_start"] - cur_c["tl_end"]
+                    if gap >= 0.04:
+                        self.active_playback_clip_idx = c_idx + 1
+                        self._in_gap_playback = True
+                        self._gap_last_wall_ts = time.monotonic()
+                        self.nle_playhead_sec = cur_c["tl_end"]
+                        self.timeline_var.set(self.nle_playhead_sec)
                         if hasattr(self, "davinci_timeline"):
-                            self.davinci_timeline.set_playhead(tot_tl)
-                        self.pause_playback()
+                            self.davinci_timeline.set_playhead(self.nle_playhead_sec, auto_follow=True)
+                        try:
+                            self.media_player.set_pause(1)
+                        except Exception:
+                            self.media_player.pause()
+                        self._show_studio_canvas()
+                        self._render_player_studio_canvas()
+                        self._refresh_timeline_text()
+                        self.playback_tick = self.after(33, self._schedule_playback_tick)
                         return
+                    else:
+                        self.active_playback_clip_idx = c_idx + 1
+                        target_cut_ms = int(nxt_c["src_start"] * 1000)
+                        if abs(nxt_c["src_start"] - src_now) > 0.04:
+                            # Jump across cut seam frame-accurately:
+                            self.media_player.set_time(target_cut_ms)
+                            self._playback_seek_pending = True
+                            self._playback_seek_start_ts = time.monotonic()
+                            self._playback_seek_target_ms = target_cut_ms
+                            self._playback_seek_target_tl = nxt_c["tl_start"]
+                            self._playback_seek_initial_ms = self.media_player.get_time() if self.media_player else -1
+                            self._vlc_clock_base_sec = nxt_c["src_start"]
+                            self._vlc_clock_base_perf = time.perf_counter()
+                            self._vlc_last_ms = target_cut_ms
+                            self._vlc_last_set_time_ms = target_cut_ms
+                        self._apply_active_clip_playback_fx(nxt_c)
+                        self._sync_transform_sliders_from_state()
+                        src_now = nxt_c["src_start"]
+                        tl_now = nxt_c["tl_start"]
                 else:
-                    spd = max(0.25, float(cur_c.get("speed", 1.0)))
-                    tl_now = min(cur_c["tl_end"], cur_c["tl_start"] + max(0.0, src_now - cur_c["src_start"]) / spd)
+                    tot_tl = self.nle_project.total_duration
+                    self.nle_playhead_sec = tot_tl
+                    self.timeline_var.set(tot_tl)
+                    if hasattr(self, "davinci_timeline"):
+                        self.davinci_timeline.set_playhead(tot_tl)
+                    self.pause_playback()
+                    return
             else:
-                tl_now = src_now
+                clip_spd = max(0.25, float(cur_c.get("speed", 1.0)))
+                tl_now = min(cur_c["tl_end"], cur_c["tl_start"] + max(0.0, src_now - cur_c["src_start"]) / clip_spd)
+        else:
+            tl_now = src_now
 
-            self.nle_playhead_sec = tl_now
-            self.timeline_var.set(tl_now)
-            if hasattr(self, "davinci_timeline"):
-                self.davinci_timeline.set_playhead(tl_now, auto_follow=True)
+        self.nle_playhead_sec = tl_now
+        self.timeline_var.set(tl_now)
+        if hasattr(self, "davinci_timeline"):
+            self.davinci_timeline.set_playhead(tl_now, auto_follow=True)
 
-            now_aux_m = time.monotonic()
-            if now_aux_m - getattr(self, "_last_aux_audio_sync_ts", 0.0) > 0.08:
-                self._last_aux_audio_sync_ts = now_aux_m
-                self._sync_aux_audio_playback(tl_now, True)
-                self._sync_a1_audio_playback(tl_now, True)
+        if hasattr(self, "_render_live_playback_overlays") and self._is_playing():
+            self._render_live_playback_overlays(tl_now)
 
-            th_dlg = getattr(self, "_theater_dialog", None)
-            if th_dlg is not None and th_dlg.winfo_exists():
-                tot_d = self._edited_total_duration() or getattr(self, "media_duration", 0) or 1.0
-                th_dlg.update_playback_transport(tl_now, tot_d)
+        now_aux_m = time.monotonic()
+        if now_aux_m - getattr(self, "_last_aux_audio_sync_ts", 0.0) > 0.08:
+            self._last_aux_audio_sync_ts = now_aux_m
+            self._sync_aux_audio_playback(tl_now, True)
+            self._sync_a1_audio_playback(tl_now, True)
 
-            if getattr(self, "studio_live_preview_mode", False) and hasattr(self, "player_studio_canvas") and self.player_studio_canvas.winfo_ismapped():
-                self._request_fast_preview_frame(src_now)
+        th_dlg = getattr(self, "_theater_dialog", None)
+        if th_dlg is not None and th_dlg.winfo_exists():
+            tot_d = self._edited_total_duration() or getattr(self, "media_duration", 0) or 1.0
+            th_dlg.update_playback_transport(tl_now, tot_d)
+
+        if not self._is_playing() and getattr(self, "studio_live_preview_mode", False) and hasattr(self, "player_studio_canvas") and self.player_studio_canvas.winfo_ismapped():
+            self._request_fast_preview_frame(src_now)
 
         self._refresh_timeline_text(playhead_only=True)
         self._refresh_play_button()

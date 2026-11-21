@@ -697,7 +697,7 @@ class VideoColorDialog(tk.Toplevel):
         split_x = self._canvas_img_x0 + (self._canvas_img_w * self.split_ratio)
         is_near = (abs(event.x - split_x) <= 15) and (self._canvas_img_y0 - 10 <= event.y <= self._canvas_img_y0 + self._canvas_img_h + 10)
         if is_near:
-            self.preview_canvas.config(cursor="sb_h_double_arrow")
+            self.preview_canvas.config(cursor="arrow")
         elif not getattr(self, "_dragging_split", False):
             self.preview_canvas.config(cursor="")
 
@@ -706,7 +706,7 @@ class VideoColorDialog(tk.Toplevel):
         if curr_mode != "split" or getattr(self, "_canvas_img_w", 0) <= 0:
             return
         self._dragging_split = True
-        self.preview_canvas.config(cursor="sb_h_double_arrow")
+        self.preview_canvas.config(cursor="arrow")
         ratio = (event.x - self._canvas_img_x0) / float(self._canvas_img_w)
         self.split_ratio = max(0.01, min(0.99, ratio))
         self._render_preview()

@@ -340,8 +340,10 @@ class VideoBrandingDialog(tk.Toplevel):
 
         ttk.Label(editor_frame, text=self.app.text("branding_title_text")).grid(row=0, column=1, sticky="w", padx=(0, 6))
         self.cur_text_content_var = tk.StringVar()
-        self.entry_cur_text = ttk.Entry(editor_frame, textvariable=self.cur_text_content_var)
+        self.entry_cur_text = ttk.Entry(editor_frame, textvariable=self.cur_text_content_var, justify="right" if self.is_ar else "left")
         self.entry_cur_text.grid(row=0, column=2, columnspan=2, sticky="ew", pady=4)
+        if hasattr(self.app, "_attach_entry_context_menu"):
+            self.app._attach_entry_context_menu(self.entry_cur_text)
         self.cur_text_content_var.trace_add("write", lambda *_: self._on_cur_text_edited())
 
         # Row 2: Styling (Colors & Size)
@@ -662,18 +664,6 @@ class VideoBrandingDialog(tk.Toplevel):
                     self.preview_canvas.configure(cursor=new_cursor)
                     return
 
-            x0, y0, x1, y1 = box["rect"]
-            if x0 <= mx <= x1 and y0 <= my <= y1:
-                new_cursor = "fleur"
-                self.preview_canvas.configure(cursor=new_cursor)
-                return
-
-        for elem_id, box in self.canvas_element_boxes.items():
-            x0, y0, x1, y1 = box["rect"]
-            if x0 <= mx <= x1 and y0 <= my <= y1:
-                new_cursor = "fleur"
-                break
-
         self.preview_canvas.configure(cursor=new_cursor)
 
     # ----------------------------------------------------
@@ -775,7 +765,7 @@ class VideoBrandingDialog(tk.Toplevel):
                 self.preview_canvas.create_rectangle(tx0, ty0, tx1, ty1, fill=bg_hex, outline="#30363d", width=1)
 
             # Draw text
-            canvas_text = prepare_arabic_for_rendering(raw_text)
+            canvas_text = raw_text
             self.preview_canvas.create_text(cx, cy, text=canvas_text, fill=fg_hex, font=("Segoe UI", f_size, "bold"))
 
             elem_id = f"text_{idx}"
@@ -831,7 +821,7 @@ class VideoBrandingDialog(tk.Toplevel):
                 outline="#30363d",
                 width=1,
             )
-            canvas_sub = prepare_arabic_for_rendering(sub_sample)
+            canvas_sub = sub_sample
             self.preview_canvas.create_text((bx0 + bx1) // 2, sub_y, text=canvas_sub, fill=col_hex, font=("Segoe UI", 8, "bold"))
 
         # ----------------------------------------------------

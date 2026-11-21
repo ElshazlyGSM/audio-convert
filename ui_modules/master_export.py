@@ -552,8 +552,14 @@ class MasterExportMixin:
                 start_seconds = 0.0
                 dur_seconds = None
 
-            has_manual_trim = (start_seconds > 0) or (dur_seconds is not None)
-            use_nle_clips = inc_timeline and (not has_manual_trim) and has_nle and (self.nle_project.has_timeline_cuts_or_clip_fx() or a1_muted or bool(export_audio_items))
+            has_clip_edits = has_nle and (self.nle_project.has_timeline_cuts_or_clip_fx() or len(self.nle_project.clips) > 1 or a1_muted or bool(export_audio_items))
+            if inc_timeline and has_clip_edits:
+                use_nle_clips = True
+                start_seconds = 0.0
+                dur_seconds = None
+            else:
+                has_manual_trim = (start_seconds > 0) or (dur_seconds is not None)
+                use_nle_clips = inc_timeline and (not has_manual_trim) and has_nle and (self.nle_project.has_timeline_cuts_or_clip_fx() or a1_muted or bool(export_audio_items))
             nle_clips = None
             if use_nle_clips:
                 self.nle_project.recompute_timeline()

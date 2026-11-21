@@ -361,15 +361,22 @@ class NLEProjectState:
         Maps an edited timeline timestamp tl_sec -> (clip_index, clip_dict_or_None_if_gap, source_video_sec).
         When tl_sec falls inside a timeline gap, clip_dict is None and clip_index points to the upcoming
         (or last) clip with its boundary source timestamp.
+        Boundary rule: at an exact cut seam between clips (t == clip[i].tl_end == clip[i+1].tl_start),
+        t strictly belongs to the upcoming clip[i+1] so playback starts from the new cut smoothly.
         """
         if not self.clips:
             return 0, None, max(0.0, float(tl_sec))
         t = max(0.0, float(tl_sec))
+        num_clips = len(self.clips)
         for idx, c in enumerate(self.clips):
-            if t < c["tl_start"] - 0.02:
+            tl_s = float(c["tl_start"])
+            tl_e = float(c["tl_end"])
+            if t < tl_s - 0.005:
                 return idx, None, float(c["src_start"])
-            if t <= c["tl_end"] + 0.02:
-                local_t = max(0.0, min(float(c.get("tl_dur", 1.0)), t - float(c["tl_start"])))
+            is_last = (idx == num_clips - 1)
+            is_inside = (t < tl_e - 0.002) if not is_last else (t <= tl_e + 0.02)
+            if is_inside:
+                local_t = max(0.0, min(float(c.get("tl_dur", 1.0)), t - tl_s))
                 sub_clips = c.get("sub_clips")
                 if sub_clips:
                     cur_sub_offset = 0.0
@@ -388,9 +395,7 @@ class NLEProjectState:
                     src_t = max(c["src_start"], min(c["src_end"], src_t))
                     return idx, c, src_t
         last = self.clips[-1]
-        if t > last["tl_end"] + 0.02:
-            return len(self.clips) - 1, None, float(last["src_end"])
-        return len(self.clips) - 1, last, float(last["src_end"])
+        return num_clips - 1, None if t > float(last["tl_end"]) + 0.02 else last, float(last["src_end"])
 
     def source_to_timeline(self, src_sec: float, preferred_clip_idx: Optional[int] = None) -> Tuple[int, float]:
         """
@@ -500,6 +505,11 @@ class NLEProjectState:
         c["tl_start"] = round(orig_tl_start, 3)
         right_clip["src_start"] = round(src_split, 3)
         right_clip["tl_start"] = round(orig_tl_start + left_dur, 3)
+        if c.get("audio_tl_start") is not None:
+            right_clip["audio_tl_start"] = round(orig_tl_start + left_dur, 3)
+            right_clip["audio_src_start"] = round(src_split, 3)
+            right_clip["audio_tl_dur"] = round(right_dur, 3)
+            c["audio_tl_dur"] = round(left_dur, 3)
         c["name"] = f"{base_name} #{idx + 1}"
         right_clip["name"] = f"{base_name} #{idx + 2}"
         self.clips.insert(idx + 1, right_clip)
@@ -510,7 +520,7 @@ class NLEProjectState:
         self.recompute_timeline(pack_gaps=False)
         return idx + 1
 
-    def delete_clip(self, clip_idx: int) -> bool:
+    def delete_clip(self, clip_idx: int, ripple: Optional[bool] = None) -> bool:
         if not self.clips or not (0 <= clip_idx < len(self.clips)):
             return False
         if len(self.clips) == 1:
@@ -519,13 +529,14 @@ class NLEProjectState:
         removed = self.clips.pop(clip_idx)
         removed_dur = float(removed.get("tl_dur", 0.0))
         removed_start = float(removed.get("tl_start", 0.0))
+        do_ripple = self.ripple_mode if ripple is None else bool(ripple)
 
-        if self.ripple_mode and removed_dur > 0:
+        if do_ripple and removed_dur > 0:
             for j in range(clip_idx, len(self.clips)):
                 self.clips[j]["tl_start"] = round(max(0.0, float(self.clips[j].get("tl_start", 0.0)) - removed_dur), 3)
         self.recompute_timeline(pack_gaps=False)
 
-        if self.ripple_mode and removed_dur > 0:
+        if do_ripple and removed_dur > 0:
             new_tot = self.total_duration
             for track_list in (self.media_items, self.text_items, self.logo_items):
                 for it in track_list:
@@ -1050,7 +1061,7 @@ class FastVideoPreviewProvider:
                 self._last_decoded_sec = -999.0
                 self._last_pil = None
 
-    def get_frame(self, video_path: Path, timestamp_sec: float, max_dim: int = 640) -> Optional[Image.Image]:
+    def get_frame(self, video_path: Path, timestamp_sec: float, max_dim: int = 640, fast_mode: bool = False) -> Optional[Image.Image]:
         p_str = str(Path(video_path).resolve())
         ts = max(0.0, float(timestamp_sec or 0.0))
         max_dim = max(160, int(max_dim or 640))
@@ -1105,7 +1116,8 @@ class FastVideoPreviewProvider:
                     best_frame = None
                     tb = float(self._stream.time_base) if self._stream.time_base else (1.0 / 30.0)
                     frames_checked = 0
-                    max_scan = 75 if need_seek else 6
+                    max_scan = (30 if need_seek else 6) if fast_mode else (250 if need_seek else 16)
+                    max_scan_time = 0.035 if fast_mode else 0.40
                     t_scan_start = time.perf_counter()
 
                     for frame in self._frame_iter:
@@ -1113,7 +1125,7 @@ class FastVideoPreviewProvider:
                         f_sec = float(frame.pts * tb) if frame.pts is not None else ts
                         best_frame = frame
                         self._last_decoded_sec = f_sec
-                        if f_sec >= ts - 0.018 or frames_checked >= max_scan or (time.perf_counter() - t_scan_start > 0.08):
+                        if f_sec >= ts - 0.018 or frames_checked >= max_scan or (time.perf_counter() - t_scan_start > max_scan_time):
                             break
 
                     if best_frame is not None:

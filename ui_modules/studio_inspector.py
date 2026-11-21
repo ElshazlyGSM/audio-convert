@@ -52,7 +52,14 @@ class StudioInspectorMixin:
             ctx_name = "video"
         if ctx_name != "export":
             self._last_inspector_context_before_export = ctx_name
+
+        prev_ctx = getattr(self, "active_inspector_context", None)
         self.active_inspector_context = ctx_name
+
+        # If already on this context and frame is mapped, avoid redundant layout resets
+        target_frm = ctx_frames.get(ctx_name)
+        if prev_ctx == ctx_name and ctx_name != "export" and target_frm and target_frm.winfo_ismapped():
+            return
 
         for k, frm in ctx_frames.items():
             if frm is not None:
@@ -137,6 +144,30 @@ class StudioInspectorMixin:
     def _back_from_export(self):
         prev = getattr(self, "_last_inspector_context_before_export", "video")
         self._show_inspector_context(prev if prev != "export" else "video")
+
+    def _toggle_inspector_width(self):
+        """Toggles between balanced inspector width (~520px) and wide inspector width (~640px)."""
+        if not hasattr(self, "top_h_paned"):
+            return
+        pw_w = self.top_h_paned.winfo_width()
+        if pw_w < 500:
+            return
+        try:
+            cur_sash_x = self.top_h_paned.sash_coord(0)[0]
+            cur_insp_w = pw_w - cur_sash_x
+            if cur_insp_w < 560:
+                target_insp_w = max(580, min(720, int(pw_w * 0.48)))
+            else:
+                target_insp_w = max(480, int(pw_w * 0.38))
+            target_x = max(360, pw_w - target_insp_w)
+            self.top_h_paned.sash_place(0, target_x, 0)
+            if hasattr(self, "davinci_timeline"):
+                is_ar = hasattr(self, "language_var") and self.language_var.get() == "العربية"
+                msg = "↔️ تم توسيع لوحة الإعدادات والمفتش" if cur_insp_w < 560 else "↔️ تم ضبط العرض المتوازن للشاشة"
+                msg_en = "↔️ Expanded Inspector Panel" if cur_insp_w < 560 else "↔️ Balanced View Layout"
+                self.davinci_timeline.show_hud_toast(msg if is_ar else msg_en)
+        except Exception:
+            pass
 
     # -------------------------------------------------------------------------
     # Color Grading Controls

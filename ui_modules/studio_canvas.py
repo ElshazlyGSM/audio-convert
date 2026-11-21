@@ -212,14 +212,152 @@ class StudioCanvasMixin:
     """Provides interactive Studio Canvas and Video Transform methods for MediaAudioStudioApp."""
 
     # -------------------------------------------------------------------------
+    # -------------------------------------------------------------------------
     # Surface & Fullscreen Management
     # -------------------------------------------------------------------------
+    def _get_player_video_box_metrics(self, cw: int, ch: int):
+        """Calculates precise pixel geometry for the video frame inside the viewer."""
+        ratio_key = self.trim_aspect_var.get() if hasattr(self, "trim_aspect_var") else "original"
+        has_frame = self._cached_player_frame is not None
+        if has_frame:
+            orig_w, orig_h = self._cached_player_frame.size
+            src_aspect = orig_w / max(1, orig_h)
+        elif getattr(self, "media_width", 0) and getattr(self, "media_height", 0):
+            src_aspect = float(self.media_width) / max(1.0, float(self.media_height))
+        else:
+            src_aspect = 16.0 / 9.0
+
+        aspect_Lookup = {
+            "9:16": 9.0 / 16.0,
+            "1:1": 1.0,
+            "4:5": 4.0 / 5.0,
+            "4:3": 4.0 / 3.0,
+            "16:9": 16.0 / 9.0,
+        }
+        target_aspect = aspect_Lookup.get(ratio_key, src_aspect)
+
+        pad_y = 14
+        pad_x = 14
+        avail_h = max(40, ch - (pad_y * 2) - 10)
+        avail_w = max(40, cw - (pad_x * 2))
+        box_h = avail_h
+        box_w = max(24, int(round(box_h * target_aspect)))
+        if box_w > avail_w:
+            box_w = avail_w
+            box_h = max(24, int(round(box_w / target_aspect)))
+
+        vx0 = (cw - box_w) // 2
+        vy0 = (ch - 12 - box_h) // 2
+        return vx0, vy0, box_w, box_h, target_aspect, ratio_key
+
+    def _ensure_playback_overlay(self):
+        """Creates or returns the transparent top-level overlay canvas for live VLC playback rendering."""
+        ov = getattr(self, "_playback_overlay_window", None)
+        if ov is not None and ov.winfo_exists():
+            return ov
+
+        ov = tk.Toplevel(self)
+        ov.overrideredirect(True)
+        try:
+            ov.attributes("-transparentcolor", "#000001")
+        except Exception:
+            pass
+        ov.config(bg="#000001")
+
+        canv = tk.Canvas(ov, bg="#000001", highlightthickness=0, takefocus=0)
+        canv.pack(fill="both", expand=True)
+
+        canv.bind("<Button-1>", self._on_playback_overlay_click)
+        canv.bind("<Double-Button-1>", lambda _e: self.toggle_video_size())
+        canv.bind("<MouseWheel>", lambda e: self._on_player_canvas_mousewheel(e) if hasattr(self, "_on_player_canvas_mousewheel") else None)
+        canv.bind("<Button-3>", lambda e: self._show_player_canvas_context_menu(e) if hasattr(self, "_show_player_canvas_context_menu") else None)
+        canv.bind("<space>", lambda _e: self.toggle_play_pause())
+
+        self._playback_overlay_window = ov
+        self._playback_overlay_canvas = canv
+        self._playback_overlay_photo_refs = []
+        ov.withdraw()
+        return ov
+
+    def _sync_playback_overlay_geometry(self):
+        """Positions the live playback overlay exactly over the player panel."""
+        ov = getattr(self, "_playback_overlay_window", None)
+        if ov is None or not ov.winfo_exists():
+            return
+        if not hasattr(self, "player_studio_canvas") or not self.player_studio_canvas.winfo_ismapped():
+            return
+        try:
+            x = self.player_studio_canvas.winfo_rootx()
+            y = self.player_studio_canvas.winfo_rooty()
+            w = self.player_studio_canvas.winfo_width()
+            h = self.player_studio_canvas.winfo_height()
+            if w > 20 and h > 20:
+                cur_geo = getattr(self, "_last_playback_overlay_geo", None)
+                new_geo = (w, h, x, y)
+                if cur_geo != new_geo:
+                    self._last_playback_overlay_geo = new_geo
+                    ov.geometry(f"{w}x{h}+{x}+{y}")
+        except Exception:
+            pass
+
+    def _show_playback_overlay(self):
+        """Displays and lifts the live overlay window above the VLC video surface."""
+        ov = self._ensure_playback_overlay()
+        self._sync_playback_overlay_geometry()
+        try:
+            ov.deiconify()
+            ov.lift()
+        except Exception:
+            pass
+
+    def _hide_playback_overlay(self):
+        """Hides the live overlay window."""
+        ov = getattr(self, "_playback_overlay_window", None)
+        if ov is not None and ov.winfo_exists():
+            try:
+                ov.withdraw()
+            except Exception:
+                pass
+
+    def _hit_test_player_canvas(self, mx: int, my: int):
+        """Hit-tests canvas elements registered in element boxes, returning the top-most element reference."""
+        boxes = getattr(self, "player_canvas_element_boxes", {})
+        for elem_ref, box in reversed(list(boxes.items())):
+            x0, y0, x1, y1 = box.get("rect", (0, 0, 0, 0))
+            if x0 <= mx <= x1 and y0 <= my <= y1:
+                return elem_ref
+        return None
+
+    def _on_playback_overlay_click(self, event):
+        """Handles user clicking directly on the live player canvas during playback."""
+        self.pause_playback()
+        hit = self._hit_test_player_canvas(event.x, event.y)
+        if hit:
+            self.player_canvas_selected = hit
+            if hasattr(self, "_show_inspector_context"):
+                self._show_inspector_context("overlay")
+            if hasattr(self, "_update_inspector_properties"):
+                self._update_inspector_properties()
+            if hasattr(self, "davinci_timeline"):
+                self.davinci_timeline.selected_ref = hit
+                self.davinci_timeline.redraw()
+            if hasattr(self, "_render_player_studio_canvas"):
+                self._render_player_studio_canvas()
+
     def _show_vlc_surface(self):
-        if hasattr(self, "player_studio_canvas"):
-            self.player_studio_canvas.grid_remove()
-        if hasattr(self, "video_surface"):
-            self.video_surface.grid(row=1, column=0, sticky="nsew")
-            self.video_surface.tk.call("raise", self.video_surface._w)
+        self.studio_live_preview_mode = False
+        if hasattr(self, "video_surface") and hasattr(self, "player_studio_canvas"):
+            cw = max(40, self.player_studio_canvas.winfo_width())
+            ch = max(40, self.player_studio_canvas.winfo_height())
+            vx0, vy0, box_w, box_h, _aspect, _ratio_key = self._get_player_video_box_metrics(cw, ch)
+            self.video_surface.place(x=vx0, y=vy0, width=box_w, height=box_h)
+            try:
+                tk.Misc.tkraise(self.video_surface)
+            except Exception:
+                try:
+                    self.video_surface.tk.call("raise", self.video_surface._w)
+                except Exception:
+                    pass
         if hasattr(self, "studio_toggle_btn"):
             is_ar = self.language_var.get() == "العربية"
             self.studio_toggle_btn.configure(text="🎨 استوديو المونتاج" if is_ar else "🎨 Studio Preview")
@@ -230,11 +368,15 @@ class StudioCanvasMixin:
 
     def _show_studio_canvas(self):
         self.studio_live_preview_mode = True
-        if hasattr(self, "video_surface"):
-            self.video_surface.grid_remove()
+        self._hide_playback_overlay()
         if hasattr(self, "player_studio_canvas"):
-            self.player_studio_canvas.grid(row=1, column=0, sticky="nsew")
-            self.player_studio_canvas.tk.call("raise", self.player_studio_canvas._w)
+            try:
+                tk.Misc.tkraise(self.player_studio_canvas)
+            except Exception:
+                try:
+                    self.player_studio_canvas.tk.call("raise", self.player_studio_canvas._w)
+                except Exception:
+                    pass
             self._render_player_studio_canvas()
         if hasattr(self, "studio_toggle_btn"):
             is_ar = self.language_var.get() == "العربية"
@@ -249,10 +391,13 @@ class StudioCanvasMixin:
             self._show_vlc_surface()
         else:
             self.studio_live_preview_mode = True
-            self._show_studio_canvas()
-            tl_sec = self._current_timeline_seconds()
-            _idx, _c, src_sec = self.nle_project.timeline_to_source(tl_sec) if hasattr(self, "nle_project") else (0, None, tl_sec)
-            self._request_fast_preview_frame(src_sec, force=True)
+            if self._is_playing():
+                self._show_vlc_surface()
+            else:
+                self._show_studio_canvas()
+                tl_sec = self._current_timeline_seconds()
+                _idx, _c, src_sec = self.nle_project.timeline_to_source(tl_sec) if hasattr(self, "nle_project") else (0, None, tl_sec)
+                self._request_fast_preview_frame(src_sec, force=True)
 
     def toggle_video_size(self):
         th_dlg = getattr(self, "_theater_dialog", None)
@@ -280,7 +425,6 @@ class StudioCanvasMixin:
         if th_dlg is not None and th_dlg.winfo_exists():
             try:
                 th_dlg.close()
-                return
             except Exception:
                 pass
         self._theater_dialog = None
@@ -350,8 +494,12 @@ class StudioCanvasMixin:
                     vpath = self.input_path
                     if not vpath or not vpath.is_file():
                         break
-                    preview_dim = 720 if (hasattr(self, "_is_playing") and self._is_playing()) else 1280
-                    frame = self.fast_preview.get_frame(vpath, req_ts, max_dim=preview_dim)
+                    is_playing = bool(hasattr(self, "_is_playing") and self._is_playing())
+                    preview_dim = 640 if is_playing else (1280 if _req_force else 854)
+                    frame = self.fast_preview.get_frame(vpath, req_ts, max_dim=preview_dim, fast_mode=is_playing)
+                    if getattr(self, "_pending_preview_ts", None) is not None:
+                        # Newer scrub/seek position arrived; drop stale frame immediately without heavy composition
+                        continue
                     if frame is not None and vpath == self.input_path:
                         self._cached_player_frame = frame
                         self._cached_player_frame_ts = req_ts
@@ -729,6 +877,308 @@ class StudioCanvasMixin:
         self._studio_retry_pending = False
         self._render_player_studio_canvas()
 
+    def _render_live_playback_overlays(self, tl_now: float):
+        """Paints real-time animated overlays (Text cards, Images, Logos, Subtitles) over the live VLC player surface."""
+        if not self._is_playing():
+            self._hide_playback_overlay()
+            return
+
+        has_items = False
+        if hasattr(self, "nle_project"):
+            if self.nle_project.media_items or self.nle_project.text_items or self.nle_project.logo_items:
+                has_items = True
+        if hasattr(self, "trim_burn_subs_var") and self.trim_burn_subs_var.get():
+            has_items = True
+
+        if not has_items:
+            self._hide_playback_overlay()
+            return
+
+        self._show_playback_overlay()
+        if not hasattr(self, "_playback_overlay_canvas"):
+            return
+
+        cw = max(40, self.player_studio_canvas.winfo_width()) if hasattr(self, "player_studio_canvas") else 640
+        ch = max(40, self.player_studio_canvas.winfo_height()) if hasattr(self, "player_studio_canvas") else 360
+        vx0, vy0, box_w, box_h, _aspect, _ratio_key = self._get_player_video_box_metrics(cw, ch)
+
+        self._playback_overlay_canvas.delete("all")
+        if not hasattr(self, "_playback_overlay_photo_refs"):
+            self._playback_overlay_photo_refs = []
+
+        self._render_overlay_layers(
+            canvas=self._playback_overlay_canvas,
+            tl_now=tl_now,
+            cw=cw,
+            ch=ch,
+            box_w=box_w,
+            box_h=box_h,
+            vx0=vx0,
+            vy0=vy0,
+            is_interactive=False,
+            photo_refs=self._playback_overlay_photo_refs,
+        )
+
+    def _render_overlay_layers(
+        self,
+        canvas: tk.Canvas,
+        tl_now: float,
+        cw: int,
+        ch: int,
+        box_w: int,
+        box_h: int,
+        vx0: int,
+        vy0: int,
+        is_interactive: bool = False,
+        photo_refs: list = None,
+    ):
+        """Unified renderer for Track V2 (Media), Track V3 (Text), Track V4 (Logos), and Subtitles with full animation support."""
+        if photo_refs is None:
+            photo_refs = []
+        photo_refs.clear()
+
+        is_ar = (self.language_var.get() == "العربية") if hasattr(self, "language_var") else True
+        vx1 = vx0 + box_w
+        vy1 = vy0 + box_h
+
+        # Track V2: Icons, Social Badges & Custom Images
+        if hasattr(self, "nle_project") and self.nle_project.track_enabled.get("V2", True):
+            for idx, m_item in enumerate(self.nle_project.media_items):
+                if not self.nle_project.is_item_visible_at("V2", m_item, tl_now):
+                    continue
+                v2_ck = (
+                    "V2", idx, m_item.get("type"), m_item.get("icon_key"), m_item.get("text"),
+                    str(m_item.get("path")), box_w, box_h,
+                    round(float(m_item.get("scale", 0.2)), 3),
+                    round(float(m_item.get("opacity", 1.0)), 2),
+                    round(float(m_item.get("rotation", 0.0)), 1),
+                )
+                ov_im = self._overlay_pil_cache.get(v2_ck)
+                if ov_im is None:
+                    ov_im = render_media_overlay_pil(m_item, box_w, box_h, is_ar=is_ar)
+                    if ov_im is not None:
+                        if len(self._overlay_pil_cache) > 64:
+                            self._overlay_pil_cache.clear()
+                        self._overlay_pil_cache[v2_ck] = ov_im
+                if ov_im is None:
+                    continue
+                _op_m, off_x, off_y, _sc_m, _rot_m = evaluate_item_animation(m_item, tl_now, box_w, box_h)
+                if is_interactive:
+                    _op_m = max(0.35, _op_m)
+                if _op_m < 0.01:
+                    continue
+                anim_ov = ov_im
+                if abs(_sc_m - 1.0) > 0.02:
+                    nw = max(10, int(round(anim_ov.width * _sc_m)))
+                    nh = max(10, int(round(anim_ov.height * _sc_m)))
+                    anim_ov = anim_ov.resize((nw, nh), Image.Resampling.BILINEAR)
+                if _op_m < 0.99 or abs(_rot_m) > 0.2:
+                    anim_ov = apply_opacity_and_rotation(anim_ov, opacity=_op_m, rotation_deg=_rot_m)
+
+                photo = ImageTk.PhotoImage(anim_ov)
+                photo_refs.append(photo)
+                cx = vx0 + int(round(box_w * float(m_item.get("x", 0.5)))) + off_x
+                cy = vy0 + int(round(box_h * float(m_item.get("y", 0.5)))) + off_y
+                iw, ih = anim_ov.size
+                ix0, iy0 = cx - iw // 2, cy - ih // 2
+                ix1, iy1 = ix0 + iw, iy0 + ih
+                canvas.create_image(ix0, iy0, anchor="nw", image=photo)
+                if is_interactive:
+                    self.player_canvas_element_boxes[("V2", idx)] = {
+                        "rect": (ix0, iy0, ix1, iy1),
+                        "center": (cx, cy),
+                        "handles": {
+                            "tl": (ix0, iy0),
+                            "tr": (ix1, iy0),
+                            "bl": (ix0, iy1),
+                            "br": (ix1, iy1),
+                            "rot": ((ix0 + ix1) // 2, max(vy0 + 4, iy0 - 18)),
+                        },
+                    }
+
+        # Track V3: Text+ Cards
+        if hasattr(self, "nle_project") and self.nle_project.track_enabled.get("V3", True) and (not hasattr(self, "trim_title_var") or self.trim_title_var.get()):
+            for idx, t_item in enumerate(self.nle_project.text_items):
+                if not self.nle_project.is_item_visible_at("V3", t_item, tl_now):
+                    continue
+                raw_text = str(t_item.get("text", "")).strip() or ("نص تجريبي" if is_ar else "Sample Text")
+                v3_ck = (
+                    "V3", idx, raw_text, t_item.get("bg_color"), t_item.get("text_color"),
+                    int(t_item.get("font_size", 38)), t_item.get("font_name"), box_w, box_h,
+                    round(float(t_item.get("opacity", 1.0)), 2),
+                    round(float(t_item.get("rotation", 0.0)), 1),
+                    float(t_item.get("line_spacing", 1.0)),
+                    float(t_item.get("word_spacing", 0.0)),
+                    str(t_item.get("align", "center")),
+                    int(t_item.get("stroke_width", 0)),
+                    str(t_item.get("stroke_color", "#000000")),
+                    int(t_item.get("shadow_offset", 0)),
+                    str(t_item.get("shadow_color", "#000000")),
+                )
+                card_im = self._overlay_pil_cache.get(v3_ck)
+                if card_im is None:
+                    card_im = render_text_card_pil(
+                        text=raw_text,
+                        bg_color_key=t_item.get("bg_color", "transparent"),
+                        text_color_key=t_item.get("text_color", "white"),
+                        font_size=int(t_item.get("font_size", 38)),
+                        font_name=t_item.get("font_name", "Cairo"),
+                        video_w=box_w,
+                        video_h=box_h,
+                        opacity=float(t_item.get("opacity", 1.0)),
+                        rotation=float(t_item.get("rotation", 0.0)),
+                        line_spacing=float(t_item.get("line_spacing", 1.0)),
+                        word_spacing=float(t_item.get("word_spacing", 0.0)),
+                        align=str(t_item.get("align", "center")),
+                        stroke_width=int(t_item.get("stroke_width", 0)),
+                        stroke_color=str(t_item.get("stroke_color", "#000000")),
+                        shadow_offset=int(t_item.get("shadow_offset", 0)),
+                        shadow_color=str(t_item.get("shadow_color", "#000000")),
+                    )
+                    if card_im is not None:
+                        if len(self._overlay_pil_cache) > 64:
+                            self._overlay_pil_cache.clear()
+                        self._overlay_pil_cache[v3_ck] = card_im
+                if card_im is None:
+                    continue
+                _op_m, off_x, off_y, _sc_m, _rot_m = evaluate_item_animation(t_item, tl_now, box_w, box_h)
+                if is_interactive:
+                    _op_m = max(0.35, _op_m)
+                if _op_m < 0.01:
+                    continue
+                anim_card = card_im
+                if abs(_sc_m - 1.0) > 0.02:
+                    nw = max(10, int(round(anim_card.width * _sc_m)))
+                    nh = max(10, int(round(anim_card.height * _sc_m)))
+                    anim_card = anim_card.resize((nw, nh), Image.Resampling.BILINEAR)
+                if _op_m < 0.99 or abs(_rot_m) > 0.2:
+                    anim_card = apply_opacity_and_rotation(anim_card, opacity=_op_m, rotation_deg=_rot_m)
+
+                photo = ImageTk.PhotoImage(anim_card)
+                photo_refs.append(photo)
+                cx = vx0 + int(round(box_w * float(t_item.get("x", 0.5)))) + off_x
+                cy = vy0 + int(round(box_h * float(t_item.get("y", 0.12)))) + off_y
+                tw, th = anim_card.size
+                tx0, ty0 = cx - tw // 2, cy - th // 2
+                tx1, ty1 = tx0 + tw, ty0 + th
+                canvas.create_image(tx0, ty0, anchor="nw", image=photo)
+                if is_interactive:
+                    self.player_canvas_element_boxes[("V3", idx)] = {
+                        "rect": (tx0, ty0, tx1, ty1),
+                        "center": (cx, cy),
+                        "handles": {
+                            "tl": (tx0, ty0),
+                            "tr": (tx1, ty0),
+                            "bl": (tx0, ty1),
+                            "br": (tx1, ty1),
+                            "rot": ((tx0 + tx1) // 2, max(vy0 + 4, ty0 - 18)),
+                        },
+                    }
+
+        # Track V4: Logo Watermarks
+        if hasattr(self, "nle_project") and self.nle_project.track_enabled.get("V4", True) and (not hasattr(self, "trim_logo_var") or self.trim_logo_var.get()):
+            for idx, l_item in enumerate(self.nle_project.logo_items):
+                if not self.nle_project.is_item_visible_at("V4", l_item, tl_now):
+                    continue
+                logo_p = str(l_item.get("path", "")).strip()
+                l_scale = max(0.04, min(0.85, float(l_item.get("scale", 0.16))))
+                lw = max(24, int(round(box_w * l_scale)))
+                lx_pct = float(l_item.get("x", 0.80))
+                ly_pct = float(l_item.get("y", 0.04))
+                anchor_mode = l_item.get("anchor", "nw")
+
+                v4_ck = (
+                    "V4", idx, logo_p, lw,
+                    round(float(l_item.get("opacity", 0.85)), 2),
+                    round(float(l_item.get("rotation", 0.0)), 1),
+                )
+                l_im_final = self._overlay_pil_cache.get(v4_ck)
+                if l_im_final is None and logo_p and Path(logo_p).is_file():
+                    try:
+                        with Image.open(logo_p) as lim:
+                            ow, oh = lim.size
+                            lh = max(14, int(round(lw * (oh / max(1, ow)))))
+                            l_rgba = lim.convert("RGBA").resize((lw, lh), Image.Resampling.LANCZOS)
+                        l_im_final = apply_opacity_and_rotation(
+                            l_rgba,
+                            opacity=float(l_item.get("opacity", 0.85)),
+                            rotation_deg=float(l_item.get("rotation", 0.0)),
+                        )
+                        if l_im_final is not None:
+                            if len(self._overlay_pil_cache) > 64:
+                                self._overlay_pil_cache.clear()
+                            self._overlay_pil_cache[v4_ck] = l_im_final
+                    except Exception:
+                        l_im_final = None
+
+                if l_im_final is not None:
+                    _op_m, off_x, off_y, _sc_m, _rot_m = evaluate_item_animation(l_item, tl_now, box_w, box_h)
+                    if is_interactive:
+                        _op_m = max(0.35, _op_m)
+                    if _op_m < 0.01:
+                        continue
+                    anim_logo = l_im_final
+                    if abs(_sc_m - 1.0) > 0.02:
+                        nw = max(10, int(round(anim_logo.width * _sc_m)))
+                        nh = max(10, int(round(anim_logo.height * _sc_m)))
+                        anim_logo = anim_logo.resize((nw, nh), Image.Resampling.BILINEAR)
+                    if _op_m < 0.99 or abs(_rot_m) > 0.2:
+                        anim_logo = apply_opacity_and_rotation(anim_logo, opacity=_op_m, rotation_deg=_rot_m)
+
+                    photo = ImageTk.PhotoImage(anim_logo)
+                    photo_refs.append(photo)
+                    fw, fh = anim_logo.size
+                    if anchor_mode == "center":
+                        lx0 = vx0 + int(round(box_w * lx_pct)) - fw // 2 + off_x
+                        ly0 = vy0 + int(round(box_h * ly_pct)) - fh // 2 + off_y
+                    else:
+                        lx0 = vx0 + int(round(box_w * lx_pct)) + off_x
+                        ly0 = vy0 + int(round(box_h * ly_pct)) + off_y
+                    canvas.create_image(lx0, ly0, anchor="nw", image=photo)
+                    lx1, ly1 = lx0 + fw, ly0 + fh
+                else:
+                    fw, fh = lw, max(20, int(lw * 0.5))
+                    _op_m, off_x, off_y, _sc_m, _rot_m = evaluate_item_animation(l_item, tl_now, box_w, box_h)
+                    lx0 = vx0 + int(round(box_w * lx_pct)) + off_x
+                    ly0 = vy0 + int(round(box_h * ly_pct)) + off_y
+                    lx1, ly1 = lx0 + fw, ly0 + fh
+                    canvas.create_rectangle(lx0, ly0, lx1, ly1, fill="#e5534b", outline="#ffffff", width=1)
+                    canvas.create_text((lx0 + lx1) // 2, (ly0 + ly1) // 2, text="LOGO", fill="#ffffff", font=("Segoe UI", 8, "bold"))
+
+                if is_interactive:
+                    self.player_canvas_element_boxes[("V4", idx)] = {
+                        "rect": (lx0, ly0, lx1, ly1),
+                        "center": ((lx0 + lx1) // 2, (ly0 + ly1) // 2),
+                        "handles": {
+                            "tl": (lx0, ly0),
+                            "tr": (lx1, ly0),
+                            "bl": (lx0, ly1),
+                            "br": (lx1, ly1),
+                            "rot": ((lx0 + lx1) // 2, max(vy0 + 4, ly0 - 18)),
+                        },
+                    }
+
+        # Live Subtitle Preview at Playhead
+        if hasattr(self, "trim_burn_subs_var") and self.trim_burn_subs_var.get():
+            live_sub = self._get_live_subtitle_at(tl_now) if hasattr(self, "_get_live_subtitle_at") else ""
+            sub_txt = live_sub or (self.text("branding_subs_sample") if not self._is_playing() else "")
+            if sub_txt:
+                sub_y = vy1 - max(18, int(box_h * 0.065))
+                sub_col_key = getattr(self, "subtitle_style", {}).get("text_color", "yellow")
+                col_hex = "#FFE600" if sub_col_key == "yellow" else "#FFFFFF"
+                shaped_sub = sub_txt
+                f_sz = max(8, min(14, box_w // 34))
+                stw = min(box_w - 12, max(60, len(shaped_sub) * (f_sz - 2) + 20))
+                canvas.create_rectangle(
+                    (vx0 + vx1) // 2 - stw // 2, sub_y - f_sz - 3,
+                    (vx0 + vx1) // 2 + stw // 2, sub_y + f_sz + 3,
+                    fill="#0d1117", outline="#30363d", width=1,
+                )
+                canvas.create_text(
+                    (vx0 + vx1) // 2, sub_y,
+                    text=shaped_sub, fill=col_hex, font=("Segoe UI", f_sz, "bold"),
+                )
+
     def _render_player_studio_canvas(self):
         if not hasattr(self, "player_studio_canvas"):
             return
@@ -750,40 +1200,11 @@ class StudioCanvasMixin:
         self.player_studio_canvas.create_rectangle(0, 0, cw, ch, fill="#07090d", outline="")
 
         # 2. Target Aspect Ratio & Active Box Calculations
-        ratio_key = self.trim_aspect_var.get() if hasattr(self, "trim_aspect_var") else "original"
-        has_frame = self._cached_player_frame is not None
-        if has_frame:
-            orig_w, orig_h = self._cached_player_frame.size
-            src_aspect = orig_w / max(1, orig_h)
-        elif getattr(self, "media_width", 0) and getattr(self, "media_height", 0):
-            src_aspect = float(self.media_width) / max(1.0, float(self.media_height))
-        else:
-            src_aspect = 16.0 / 9.0
-
-        aspect_Lookup = {
-            "9:16": 9.0 / 16.0,
-            "1:1": 1.0,
-            "4:5": 4.0 / 5.0,
-            "4:3": 4.0 / 3.0,
-            "16:9": 16.0 / 9.0,
-        }
-        target_aspect = aspect_Lookup.get(ratio_key, src_aspect)
-
-        pad_y = 14
-        pad_x = 14
-        avail_h = max(40, ch - (pad_y * 2) - 10)
-        avail_w = max(40, cw - (pad_x * 2))
-        box_h = avail_h
-        box_w = max(24, int(round(box_h * target_aspect)))
-        if box_w > avail_w:
-            box_w = avail_w
-            box_h = max(24, int(round(box_w / target_aspect)))
-
-        vx0 = (cw - box_w) // 2
-        vy0 = (ch - 12 - box_h) // 2
+        vx0, vy0, box_w, box_h, target_aspect, ratio_key = self._get_player_video_box_metrics(cw, ch)
         vx1 = vx0 + box_w
         vy1 = vy0 + box_h
         self._player_canvas_video_box = (vx0, vy0, vx1, vy1)
+        has_frame = self._cached_player_frame is not None
 
         # 3. Outer Matte Surround
         if vx0 > 0:
@@ -885,222 +1306,26 @@ class StudioCanvasMixin:
         if getattr(self, "_snap_guide_y", False):
             self.player_studio_canvas.create_line(vx0, (vy0 + vy1) // 2, vx1, (vy0 + vy1) // 2, fill="#00e5ff", width=1, dash=(4, 2))
 
-        # 6. Track V2: Icons, Social Badges & Custom Images
-        if hasattr(self, "nle_project") and self.nle_project.track_enabled.get("V2", True):
-            for idx, m_item in enumerate(self.nle_project.media_items):
-                if not self.nle_project.is_item_visible_at("V2", m_item, tl_now):
-                    continue
-                v2_ck = (
-                    "V2", idx, m_item.get("type"), m_item.get("icon_key"), m_item.get("text"),
-                    str(m_item.get("path")), box_w, box_h,
-                    round(float(m_item.get("scale", 0.2)), 3),
-                    round(float(m_item.get("opacity", 1.0)), 2),
-                    round(float(m_item.get("rotation", 0.0)), 1),
-                )
-                ov_im = self._overlay_pil_cache.get(v2_ck)
-                if ov_im is None:
-                    ov_im = render_media_overlay_pil(m_item, box_w, box_h, is_ar=is_ar)
-                    if ov_im is not None:
-                        if len(self._overlay_pil_cache) > 64:
-                            self._overlay_pil_cache.clear()
-                        self._overlay_pil_cache[v2_ck] = ov_im
-                if ov_im is None:
-                    continue
-                _op_m, off_x, off_y, _sc_m, _rot_m = evaluate_item_animation(m_item, tl_now, box_w, box_h)
-                if _op_m < 0.01:
-                    continue
-                anim_ov = ov_im
-                if abs(_sc_m - 1.0) > 0.02:
-                    nw = max(10, int(round(anim_ov.width * _sc_m)))
-                    nh = max(10, int(round(anim_ov.height * _sc_m)))
-                    anim_ov = anim_ov.resize((nw, nh), Image.Resampling.BILINEAR)
-                if _op_m < 0.99 or abs(_rot_m) > 0.2:
-                    anim_ov = apply_opacity_and_rotation(anim_ov, opacity=_op_m, rotation_deg=_rot_m)
+        # 6. Render Overlays (Track V2 Icons/Media, Track V3 Text+, Track V4 Logos, Subtitles)
+        self._render_overlay_layers(
+            canvas=self.player_studio_canvas,
+            tl_now=tl_now,
+            cw=cw,
+            ch=ch,
+            box_w=box_w,
+            box_h=box_h,
+            vx0=vx0,
+            vy0=vy0,
+            is_interactive=True,
+            photo_refs=self._overlay_photo_refs,
+        )
 
-                photo = ImageTk.PhotoImage(anim_ov)
-                self._overlay_photo_refs.append(photo)
-                cx = vx0 + int(round(box_w * float(m_item.get("x", 0.5)))) + off_x
-                cy = vy0 + int(round(box_h * float(m_item.get("y", 0.5)))) + off_y
-                iw, ih = anim_ov.size
-                ix0, iy0 = cx - iw // 2, cy - ih // 2
-                ix1, iy1 = ix0 + iw, iy0 + ih
-                self.player_studio_canvas.create_image(ix0, iy0, anchor="nw", image=photo)
-                self.player_canvas_element_boxes[("V2", idx)] = {
-                    "rect": (ix0, iy0, ix1, iy1),
-                    "center": (cx, cy),
-                    "handles": {
-                        "tl": (ix0, iy0),
-                        "tr": (ix1, iy0),
-                        "bl": (ix0, iy1),
-                        "br": (ix1, iy1),
-                        "rot": ((ix0 + ix1) // 2, max(vy0 + 4, iy0 - 18)),
-                    },
-                }
+        # 7. Sync video_surface placement and overlay geometry if video is currently playing
+        if self._is_playing() and hasattr(self, "video_surface"):
+            self.video_surface.place(x=vx0, y=vy0, width=box_w, height=box_h)
+            self._sync_playback_overlay_geometry()
 
-        # 7. Track V3: Text+ Cards
-        if hasattr(self, "nle_project") and self.nle_project.track_enabled.get("V3", True) and (not hasattr(self, "trim_title_var") or self.trim_title_var.get()):
-            for idx, t_item in enumerate(self.nle_project.text_items):
-                if not self.nle_project.is_item_visible_at("V3", t_item, tl_now):
-                    continue
-                raw_text = str(t_item.get("text", "")).strip() or ("نص تجريبي" if is_ar else "Sample Text")
-                v3_ck = (
-                    "V3", idx, raw_text, t_item.get("bg_color"), t_item.get("text_color"),
-                    int(t_item.get("font_size", 34)), t_item.get("font_name"), box_w, box_h,
-                    round(float(t_item.get("opacity", 1.0)), 2),
-                    round(float(t_item.get("rotation", 0.0)), 1),
-                )
-                card_im = self._overlay_pil_cache.get(v3_ck)
-                if card_im is None:
-                    card_im = render_text_card_pil(
-                        text=raw_text,
-                        bg_color_key=t_item.get("bg_color", "black"),
-                        text_color_key=t_item.get("text_color", "white"),
-                        font_size=int(t_item.get("font_size", 34)),
-                        font_name=t_item.get("font_name", "Segoe UI"),
-                        video_w=box_w,
-                        video_h=box_h,
-                        opacity=float(t_item.get("opacity", 1.0)),
-                        rotation=float(t_item.get("rotation", 0.0)),
-                    )
-                    if card_im is not None:
-                        if len(self._overlay_pil_cache) > 64:
-                            self._overlay_pil_cache.clear()
-                        self._overlay_pil_cache[v3_ck] = card_im
-                if card_im is None:
-                    continue
-                _op_m, off_x, off_y, _sc_m, _rot_m = evaluate_item_animation(t_item, tl_now, box_w, box_h)
-                if _op_m < 0.01:
-                    continue
-                anim_card = card_im
-                if abs(_sc_m - 1.0) > 0.02:
-                    nw = max(10, int(round(anim_card.width * _sc_m)))
-                    nh = max(10, int(round(anim_card.height * _sc_m)))
-                    anim_card = anim_card.resize((nw, nh), Image.Resampling.BILINEAR)
-                if _op_m < 0.99 or abs(_rot_m) > 0.2:
-                    anim_card = apply_opacity_and_rotation(anim_card, opacity=_op_m, rotation_deg=_rot_m)
-
-                photo = ImageTk.PhotoImage(anim_card)
-                self._overlay_photo_refs.append(photo)
-                cx = vx0 + int(round(box_w * float(t_item.get("x", 0.5)))) + off_x
-                cy = vy0 + int(round(box_h * float(t_item.get("y", 0.12)))) + off_y
-                tw, th = anim_card.size
-                tx0, ty0 = cx - tw // 2, cy - th // 2
-                tx1, ty1 = tx0 + tw, ty0 + th
-                self.player_studio_canvas.create_image(tx0, ty0, anchor="nw", image=photo)
-                self.player_canvas_element_boxes[("V3", idx)] = {
-                    "rect": (tx0, ty0, tx1, ty1),
-                    "center": (cx, cy),
-                    "handles": {
-                        "tl": (tx0, ty0),
-                        "tr": (tx1, ty0),
-                        "bl": (tx0, ty1),
-                        "br": (tx1, ty1),
-                        "rot": ((tx0 + tx1) // 2, max(vy0 + 4, ty0 - 18)),
-                    },
-                }
-
-        # 8. Track V4: Logo Watermarks
-        if hasattr(self, "nle_project") and self.nle_project.track_enabled.get("V4", True) and (not hasattr(self, "trim_logo_var") or self.trim_logo_var.get()):
-            for idx, l_item in enumerate(self.nle_project.logo_items):
-                if not self.nle_project.is_item_visible_at("V4", l_item, tl_now):
-                    continue
-                logo_p = str(l_item.get("path", "")).strip()
-                l_scale = max(0.04, min(0.85, float(l_item.get("scale", 0.16))))
-                lw = max(24, int(round(box_w * l_scale)))
-                lx_pct = float(l_item.get("x", 0.80))
-                ly_pct = float(l_item.get("y", 0.04))
-                anchor_mode = l_item.get("anchor", "nw")
-
-                v4_ck = (
-                    "V4", idx, logo_p, lw,
-                    round(float(l_item.get("opacity", 0.85)), 2),
-                    round(float(l_item.get("rotation", 0.0)), 1),
-                )
-                l_im_final = self._overlay_pil_cache.get(v4_ck)
-                if l_im_final is None and logo_p and Path(logo_p).is_file():
-                    try:
-                        with Image.open(logo_p) as lim:
-                            ow, oh = lim.size
-                            lh = max(14, int(round(lw * (oh / max(1, ow)))))
-                            l_rgba = lim.convert("RGBA").resize((lw, lh), Image.Resampling.LANCZOS)
-                        l_im_final = apply_opacity_and_rotation(
-                            l_rgba,
-                            opacity=float(l_item.get("opacity", 0.85)),
-                            rotation_deg=float(l_item.get("rotation", 0.0)),
-                        )
-                        if l_im_final is not None:
-                            if len(self._overlay_pil_cache) > 64:
-                                self._overlay_pil_cache.clear()
-                            self._overlay_pil_cache[v4_ck] = l_im_final
-                    except Exception:
-                        l_im_final = None
-
-                if l_im_final is not None:
-                    _op_m, off_x, off_y, _sc_m, _rot_m = evaluate_item_animation(l_item, tl_now, box_w, box_h)
-                    if _op_m < 0.01:
-                        continue
-                    anim_logo = l_im_final
-                    if abs(_sc_m - 1.0) > 0.02:
-                        nw = max(10, int(round(anim_logo.width * _sc_m)))
-                        nh = max(10, int(round(anim_logo.height * _sc_m)))
-                        anim_logo = anim_logo.resize((nw, nh), Image.Resampling.BILINEAR)
-                    if _op_m < 0.99 or abs(_rot_m) > 0.2:
-                        anim_logo = apply_opacity_and_rotation(anim_logo, opacity=_op_m, rotation_deg=_rot_m)
-
-                    photo = ImageTk.PhotoImage(anim_logo)
-                    self._overlay_photo_refs.append(photo)
-                    fw, fh = anim_logo.size
-                    if anchor_mode == "center":
-                        lx0 = vx0 + int(round(box_w * lx_pct)) - fw // 2 + off_x
-                        ly0 = vy0 + int(round(box_h * ly_pct)) - fh // 2 + off_y
-                    else:
-                        lx0 = vx0 + int(round(box_w * lx_pct)) + off_x
-                        ly0 = vy0 + int(round(box_h * ly_pct)) + off_y
-                    self.player_studio_canvas.create_image(lx0, ly0, anchor="nw", image=photo)
-                    lx1, ly1 = lx0 + fw, ly0 + fh
-                else:
-                    fw, fh = lw, max(20, int(lw * 0.5))
-                    _op_m, off_x, off_y, _sc_m, _rot_m = evaluate_item_animation(l_item, tl_now, box_w, box_h)
-                    lx0 = vx0 + int(round(box_w * lx_pct)) + off_x
-                    ly0 = vy0 + int(round(box_h * ly_pct)) + off_y
-                    lx1, ly1 = lx0 + fw, ly0 + fh
-                    self.player_studio_canvas.create_rectangle(lx0, ly0, lx1, ly1, fill="#e5534b", outline="#ffffff", width=1)
-                    self.player_studio_canvas.create_text((lx0 + lx1) // 2, (ly0 + ly1) // 2, text="LOGO", fill="#ffffff", font=("Segoe UI", 8, "bold"))
-
-                self.player_canvas_element_boxes[("V4", idx)] = {
-                    "rect": (lx0, ly0, lx1, ly1),
-                    "center": ((lx0 + lx1) // 2, (ly0 + ly1) // 2),
-                    "handles": {
-                        "tl": (lx0, ly0),
-                        "tr": (lx1, ly0),
-                        "bl": (lx0, ly1),
-                        "br": (lx1, ly1),
-                        "rot": ((lx0 + lx1) // 2, max(vy0 + 4, ly0 - 18)),
-                    },
-                }
-
-        # 9. Live Subtitle Preview at Playhead
-        if hasattr(self, "trim_burn_subs_var") and self.trim_burn_subs_var.get():
-            live_sub = self._get_live_subtitle_at(tl_now)
-            sub_txt = live_sub or (self.text("branding_subs_sample") if not self._is_playing() else "")
-            if sub_txt:
-                sub_y = vy1 - max(18, int(box_h * 0.065))
-                sub_col_key = getattr(self, "subtitle_style", {}).get("text_color", "yellow")
-                col_hex = "#FFE600" if sub_col_key == "yellow" else "#FFFFFF"
-                shaped_sub = prepare_arabic_for_rendering(sub_txt)
-                f_sz = max(8, min(14, box_w // 34))
-                stw = min(box_w - 12, max(60, len(shaped_sub) * (f_sz - 2) + 20))
-                self.player_studio_canvas.create_rectangle(
-                    (vx0 + vx1) // 2 - stw // 2, sub_y - f_sz - 3,
-                    (vx0 + vx1) // 2 + stw // 2, sub_y + f_sz + 3,
-                    fill="#0d1117", outline="#30363d", width=1,
-                )
-                self.player_studio_canvas.create_text(
-                    (vx0 + vx1) // 2, sub_y,
-                    text=shaped_sub, fill=col_hex, font=("Segoe UI", f_sz, "bold"),
-                )
-
-        # 10. Framing Border & Margins
+        # 8. Framing Border & Margins
         border_col = "#30363d" if ratio_key in ("9:16", "1:1", "4:5") else "#161b22"
         self.player_studio_canvas.create_rectangle(vx0, vy0, vx1, vy1, outline=border_col, width=1)
 
@@ -1160,6 +1385,11 @@ class StudioCanvasMixin:
 
     def _on_player_canvas_press(self, event):
         mx, my = event.x, event.y
+        try:
+            if hasattr(self, "focus_get") and self.focus_get() != self.player_studio_canvas:
+                self.player_studio_canvas.focus_set()
+        except Exception:
+            pass
         self.player_canvas_drag_start = (mx, my)
         self._drag_undo_recorded = False
         sel_norm = self._normalize_selection_ref(self.player_canvas_selected)
@@ -1188,6 +1418,10 @@ class StudioCanvasMixin:
                 break
 
         if clicked_elem is not None:
+            prev_sel = self._normalize_selection_ref(self.player_canvas_selected)
+            curr_ctx = getattr(self, "active_inspector_context", None)
+            selection_changed = (prev_sel != clicked_elem) or (curr_ctx != "overlay")
+
             self.player_canvas_selected = clicked_elem
             self.player_canvas_drag_mode = "move"
             tkey, idx = clicked_elem
@@ -1195,34 +1429,49 @@ class StudioCanvasMixin:
             if 0 <= idx < len(tlist):
                 it = tlist[idx]
                 self.player_canvas_drag_orig_pos = (float(it.get("x", 0.5)), float(it.get("y", 0.5)))
+
             if hasattr(self, "davinci_timeline"):
-                self.davinci_timeline.selected_ref = clicked_elem
-                self.davinci_timeline.redraw()
-            if hasattr(self, "_show_inspector_context"):
-                self._show_inspector_context("overlay")
+                if getattr(self.davinci_timeline, "selected_ref", None) != clicked_elem:
+                    self.davinci_timeline.selected_ref = clicked_elem
+                    self.davinci_timeline.selected_items = {clicked_elem}
+                    self.davinci_timeline.redraw()
+
+            if selection_changed:
+                if hasattr(self, "_show_inspector_context"):
+                    self._show_inspector_context("overlay")
+                else:
+                    self._update_inspector_properties()
+
             self._render_player_studio_canvas()
-            self._update_inspector_properties()
             return
 
         # 3. Direct Video Pan Drag
         vx0, vy0, vx1, vy1 = self._player_canvas_video_box
         c_idx = self._get_selected_or_active_clip_idx()
-        self.player_canvas_selected = ("clip", c_idx)
+        prev_sel = self._normalize_selection_ref(self.player_canvas_selected)
+        curr_ctx = getattr(self, "active_inspector_context", None)
+        clip_ref = ("clip", c_idx)
+        clip_changed = (prev_sel != clip_ref) or (curr_ctx != "video")
+
+        self.player_canvas_selected = clip_ref
         if hasattr(self, "davinci_timeline"):
-            self.davinci_timeline.selected_ref = ("clip", c_idx)
-            self.davinci_timeline.redraw()
+            if getattr(self.davinci_timeline, "selected_ref", None) != clip_ref:
+                self.davinci_timeline.selected_ref = clip_ref
+                self.davinci_timeline.selected_items = {clip_ref}
+                self.davinci_timeline.redraw()
 
         if vx0 <= mx <= vx1 and vy0 <= my <= vy1:
             self.player_canvas_drag_mode = "pan_video"
             xf = self._get_effective_video_transform(c_idx)
             self.player_canvas_drag_orig_pos = (xf["pan_x"], xf["pan_y"])
-            self.player_studio_canvas.configure(cursor="fleur")
+            self.player_studio_canvas.configure(cursor="arrow")
         else:
             self.player_canvas_drag_mode = None
 
         self._sync_transform_sliders_from_state()
         self._render_player_studio_canvas()
-        self._update_inspector_properties()
+        if clip_changed:
+            self._update_inspector_properties()
 
     def _on_player_canvas_drag(self, event):
         if not self.player_canvas_drag_mode:
@@ -1275,6 +1524,15 @@ class StudioCanvasMixin:
             if tkey == "V4" and idx == 0:
                 self.video_branding_config["logo_x"] = item["x"]
                 self.video_branding_config["logo_y"] = item["y"]
+            now = time.monotonic()
+            if hasattr(self, "_overlay_xy_vars") and self._overlay_xy_vars:
+                if (now - getattr(self, "_last_drag_xy_update", 0.0)) > 0.06:
+                    self._last_drag_xy_update = now
+                    try:
+                        self._overlay_xy_vars[0].set(f"{nx * 100.0:.1f}")
+                        self._overlay_xy_vars[1].set(f"{ny * 100.0:.1f}")
+                    except Exception:
+                        pass
             self._render_player_studio_canvas()
 
         elif self.player_canvas_drag_mode == "rot":
@@ -1314,14 +1572,84 @@ class StudioCanvasMixin:
     def _on_player_canvas_release(self, _e):
         self._snap_guide_x = False
         self._snap_guide_y = False
-        if self.player_canvas_drag_mode:
+        drag_mode = self.player_canvas_drag_mode
+        self.player_canvas_drag_mode = None
+        self.player_studio_canvas.configure(cursor="arrow")
+        if drag_mode:
             if hasattr(self, "davinci_timeline"):
                 self.davinci_timeline.redraw()
             self._save_settings()
             self._refresh_master_export_summary()
-            self._update_inspector_properties()
             self._render_player_studio_canvas()
-        self.player_canvas_drag_mode = None
+            sel_norm = self._normalize_selection_ref(self.player_canvas_selected)
+            if drag_mode == "move" and hasattr(self, "_overlay_xy_vars") and self._overlay_xy_vars and sel_norm:
+                tkey = sel_norm[1] if (len(sel_norm) == 3 and sel_norm[0] in ("anim_in", "anim_out")) else sel_norm[0]
+                idx = sel_norm[2] if (len(sel_norm) == 3 and sel_norm[0] in ("anim_in", "anim_out")) else sel_norm[1]
+                tlist = self.nle_project.get_track_list(tkey)
+                if 0 <= idx < len(tlist):
+                    item = tlist[idx]
+                    try:
+                        self._overlay_xy_vars[0].set(f"{float(item.get('x', 0.5)) * 100.0:.1f}")
+                        self._overlay_xy_vars[1].set(f"{float(item.get('y', 0.5)) * 100.0:.1f}")
+                    except Exception:
+                        pass
+            else:
+                self._update_inspector_properties()
+
+    def _nudge_selected_element(self, dx_step: float, dy_step: float) -> bool:
+        """
+        Nudges the currently selected overlay element (V3 Text, V4 Logo, V2 Icon/Media)
+        in normalized coordinates (0.0 to 1.0) using arrow keys.
+        Returns True if an element was moved, False otherwise.
+        """
+        if not hasattr(self, "nle_project"):
+            return False
+        sel_norm = self._normalize_selection_ref(getattr(self, "player_canvas_selected", None))
+        if not sel_norm or sel_norm[0] not in ("V2", "V3", "V4"):
+            return False
+
+        tkey = sel_norm[1] if (len(sel_norm) == 3 and sel_norm[0] in ("anim_in", "anim_out")) else sel_norm[0]
+        idx = sel_norm[2] if (len(sel_norm) == 3 and sel_norm[0] in ("anim_in", "anim_out")) else sel_norm[1]
+
+        tlist = self.nle_project.get_track_list(tkey)
+        if not (0 <= idx < len(tlist)):
+            return False
+
+        # Debounced undo recording: push undo once every 1.5s burst of arrow taps
+        now = time.monotonic()
+        last_u = getattr(self, "_last_nudge_undo_time", 0.0)
+        if (now - last_u) > 1.5:
+            self.nle_project.push_undo()
+            self._last_nudge_undo_time = now
+
+        item = tlist[idx]
+        cur_x = float(item.get("x", 0.5))
+        cur_y = float(item.get("y", 0.5))
+
+        new_x = max(0.0, min(0.99, round(cur_x + dx_step, 4)))
+        new_y = max(0.0, min(0.99, round(cur_y + dy_step, 4)))
+
+        item["x"] = new_x
+        item["y"] = new_y
+
+        if tkey == "V4" and idx == 0 and hasattr(self, "video_branding_config"):
+            self.video_branding_config["logo_x"] = new_x
+            self.video_branding_config["logo_y"] = new_y
+
+        # Update inspector spinbox display variables in real time if present
+        if hasattr(self, "_overlay_xy_vars") and self._overlay_xy_vars:
+            try:
+                self._overlay_xy_vars[0].set(f"{new_x * 100.0:.1f}")
+                self._overlay_xy_vars[1].set(f"{new_y * 100.0:.1f}")
+            except Exception:
+                pass
+
+        if hasattr(self, "_overlay_pil_cache"):
+            self._overlay_pil_cache.clear()
+
+        self._render_player_studio_canvas()
+        self._save_settings()
+        return True
 
     def _on_player_canvas_mousewheel(self, event):
         """MouseWheel on Viewer zooms video frame smoothly (or scales overlay with Shift)."""
@@ -1360,34 +1688,7 @@ class StudioCanvasMixin:
         self._render_player_studio_canvas()
 
     def _on_player_canvas_hover(self, event):
-        mx, my = event.x, event.y
-        sel_norm = self._normalize_selection_ref(self.player_canvas_selected)
-
-        if sel_norm in self.player_canvas_element_boxes:
-            box = self.player_canvas_element_boxes[sel_norm]
-            for h_name, (hx, hy) in box["handles"].items():
-                if abs(mx - hx) <= 8 and abs(my - hy) <= 8:
-                    if h_name == "rot":
-                        self.player_studio_canvas.configure(cursor="exchange")
-                    else:
-                        self.player_studio_canvas.configure(cursor="size_nw_se" if h_name in ("tl", "br") else "size_ne_sw")
-                    return
-            x0, y0, x1, y1 = box["rect"]
-            if x0 <= mx <= x1 and y0 <= my <= y1:
-                self.player_studio_canvas.configure(cursor="fleur")
-                return
-
-        for _ref, box in self.player_canvas_element_boxes.items():
-            x0, y0, x1, y1 = box["rect"]
-            if x0 <= mx <= x1 and y0 <= my <= y1:
-                self.player_studio_canvas.configure(cursor="hand2")
-                return
-
-        vx0, vy0, vx1, vy1 = getattr(self, "_player_canvas_video_box", (0, 0, 0, 0))
-        if vx0 <= mx <= vx1 and vy0 <= my <= vy1 and self._cached_player_frame is not None:
-            self.player_studio_canvas.configure(cursor="fleur")
-        else:
-            self.player_studio_canvas.configure(cursor="arrow")
+        self.player_studio_canvas.configure(cursor="arrow")
 
     def _on_player_canvas_double_click(self, event):
         mx, my = event.x, event.y
@@ -1698,14 +1999,21 @@ class StudioCanvasMixin:
                 raw_text = str(t_item.get("text", "")).strip() or ("نص تجريبي" if is_ar else "Sample Text")
                 card_im = render_text_card_pil(
                     text=raw_text,
-                    bg_color_key=t_item.get("bg_color", "black"),
+                    bg_color_key=t_item.get("bg_color", "transparent"),
                     text_color_key=t_item.get("text_color", "white"),
-                    font_size=int(t_item.get("font_size", 34)),
-                    font_name=t_item.get("font_name", "Segoe UI"),
+                    font_size=int(t_item.get("font_size", 38)),
+                    font_name=t_item.get("font_name", "Cairo"),
                     video_w=box_w,
                     video_h=box_h,
                     opacity=float(t_item.get("opacity", 1.0)),
                     rotation=float(t_item.get("rotation", 0.0)),
+                    line_spacing=float(t_item.get("line_spacing", 1.0)),
+                    word_spacing=float(t_item.get("word_spacing", 0.0)),
+                    align=str(t_item.get("align", "center")),
+                    stroke_width=int(t_item.get("stroke_width", 0)),
+                    stroke_color=str(t_item.get("stroke_color", "#000000")),
+                    shadow_offset=int(t_item.get("shadow_offset", 0)),
+                    shadow_color=str(t_item.get("shadow_color", "#000000")),
                 )
                 if card_im is None:
                     continue
@@ -1746,6 +2054,8 @@ class StudioCanvasMixin:
                         rotation_deg=float(l_item.get("rotation", 0.0)),
                     )
                     _op_m, off_x, off_y, _sc_m, _rot_m = evaluate_item_animation(l_item, tl_now, box_w, box_h)
+                    if is_interactive:
+                        _op_m = max(0.35, _op_m)
                     if _op_m < 0.01:
                         continue
                     if abs(_sc_m - 1.0) > 0.02:
