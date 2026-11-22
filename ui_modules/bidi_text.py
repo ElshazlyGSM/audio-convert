@@ -105,6 +105,7 @@ class BidiCanvasText(tk.Frame):
         self.canvas.bind("<<Paste>>", lambda _e: self._paste_from_clipboard())
         self.canvas.bind("<<Copy>>", lambda _e: self._copy_to_clipboard())
         self.canvas.bind("<<Cut>>", lambda _e: self._cut_to_clipboard())
+        self.canvas.bind("<Button-3>", self._show_context_menu)
 
     @staticmethod
     def _is_arabic(text: str) -> bool:
@@ -397,8 +398,32 @@ class BidiCanvasText(tk.Frame):
         self._trigger_callbacks("KeyRelease")
         return "break"
 
-    def _on_backspace(self, _event=None):
+    def _on_backspace(self, event=None):
         if self._delete_selection():
+            return "break"
+        is_ctrl = bool(event and (getattr(event, "state", 0) & 0x0004))
+        if is_ctrl:
+            line = self.lines[self.cur_line]
+            is_ar = self._is_arabic(line)
+            c = self.cur_col
+            if is_ar:
+                w_end = c
+                while w_end < len(line) and line[w_end].isspace():
+                    w_end += 1
+                while w_end < len(line) and not line[w_end].isspace():
+                    w_end += 1
+                self.lines[self.cur_line] = line[:c] + line[w_end:]
+            else:
+                w_start = c
+                while w_start > 0 and line[w_start - 1].isspace():
+                    w_start -= 1
+                while w_start > 0 and not line[w_start - 1].isspace():
+                    w_start -= 1
+                self.lines[self.cur_line] = line[:w_start] + line[c:]
+                self.cur_col = w_start
+            self._blink_visible = True
+            self._redraw()
+            self._trigger_callbacks("KeyRelease")
             return "break"
         if self.cur_col > 0:
             line = self.lines[self.cur_line]
@@ -600,27 +625,72 @@ class BidiCanvasText(tk.Frame):
         self._redraw()
         return "break"
 
+    def select_all(self):
+        """Selects all text content across all lines."""
+        if not self.lines:
+            return
+        self.sel_anchor = (0, 0)
+        self.cur_line = len(self.lines) - 1
+        self.cur_col = len(self.lines[-1])
+        self._blink_visible = True
+        self._redraw()
+
+    def _show_context_menu(self, event):
+        """Displays rich right-click context menu (Cut, Copy, Paste, Select All)."""
+        menu = tk.Menu(self.canvas, tearoff=0)
+        has_sel = bool(self._get_normalized_selection())
+        has_clip = False
+        try:
+            has_clip = bool(self.clipboard_get())
+        except Exception:
+            has_clip = False
+
+        full_text = self.get()
+        is_ar = self._is_arabic(full_text)
+
+        menu.add_command(
+            label="✂️ " + ("قص (Ctrl+X)" if is_ar else "Cut (Ctrl+X)"),
+            command=self._cut_to_clipboard,
+            state="normal" if has_sel else "disabled",
+        )
+        menu.add_command(
+            label="📋 " + ("نسخ (Ctrl+C)" if is_ar else "Copy (Ctrl+C)"),
+            command=self._copy_to_clipboard,
+            state="normal" if has_sel else "disabled",
+        )
+        menu.add_command(
+            label="📌 " + ("لصق (Ctrl+V)" if is_ar else "Paste (Ctrl+V)"),
+            command=self._paste_from_clipboard,
+            state="normal" if has_clip else "disabled",
+        )
+        menu.add_separator()
+        menu.add_command(
+            label="⚡ " + ("تحديد الكل (Ctrl+A)" if is_ar else "Select All (Ctrl+A)"),
+            command=self.select_all,
+        )
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
     def _on_ctrl_key(self, event):
         kc = getattr(event, "keycode", 0)
         sym = getattr(event, "keysym", "").lower()
         char = getattr(event, "char", "")
-        # Select All (Ctrl+A): keycode 65 on Windows, or keysym 'a', or ASCII '\x01'
-        if kc == 65 or sym == 'a' or char == '\x01':
-            self.sel_anchor = (0, 0)
-            self.cur_line = len(self.lines) - 1
-            self.cur_col = len(self.lines[-1])
-            self._redraw()
+        # Select All (Ctrl+A): keycode 65 on Windows, or keysym 'a', or ASCII '\x01', or Arabic sheen
+        if kc == 65 or sym in ('a', 'arabic_sheen', 'sheen') or char == '\x01':
+            self.select_all()
             return "break"
-        # Copy (Ctrl+C): keycode 67 on Windows, or keysym 'c', or ASCII '\x03'
-        elif kc == 67 or sym == 'c' or char == '\x03':
+        # Copy (Ctrl+C): keycode 67 on Windows, or keysym 'c', or ASCII '\x03', or Arabic hamza / waw
+        elif kc == 67 or sym in ('c', 'arabic_hamza', 'hamza', 'arabic_hamzaup', 'arabic_waw', 'waw') or char == '\x03':
             self._copy_to_clipboard()
             return "break"
-        # Cut (Ctrl+X): keycode 88 on Windows, or keysym 'x', or ASCII '\x18'
-        elif kc == 88 or sym == 'x' or char == '\x18':
+        # Cut (Ctrl+X): keycode 88 on Windows, or keysym 'x', or ASCII '\x18', or Arabic hamzaabove
+        elif kc == 88 or sym in ('x', 'arabic_hamzaabove', 'hamzaabove') or char == '\x18':
             self._cut_to_clipboard()
             return "break"
-        # Paste (Ctrl+V): keycode 86 on Windows, or keysym 'v', or ASCII '\x16'
-        elif kc == 86 or sym == 'v' or char == '\x16':
+        # Paste (Ctrl+V): keycode 86 on Windows, or keysym 'v', or ASCII '\x16', or Arabic ra
+        elif kc == 86 or sym in ('v', 'arabic_ra', 'ra') or char == '\x16':
             self._paste_from_clipboard()
             return "break"
 

@@ -129,7 +129,12 @@ class MasterExportMixin:
 
         fmt = getattr(self, "export_format_key", ".mp4")
         ext = ".mp4" if (not fmt or fmt in ("same", ".mp4_hevc")) else fmt.lower()
-        scope = self.export_scope_var.get() if hasattr(self, "export_scope_var") else "all"
+        scope = self.export_scope_var.get() if hasattr(self, "export_scope_var") else ""
+
+        if not scope:
+            preview = "معاينة: (يرجى اختيار نوع ونطاق التصدير أعلاه)" if is_ar else "Preview: (please select export scope above)"
+            self.lbl_export_name_preview.configure(text=preview)
+            return
 
         if scope == "separate":
             base = c_name if c_name else stem
@@ -263,7 +268,7 @@ class MasterExportMixin:
         text_count = len(all_text) if (has_nle and inc_overlays and v3_on) else (1 if (inc_overlays and v3_on and self.video_branding_config.get("title_text")) else 0)
         has_logo = bool(inc_overlays and v4_on and (all_logos or self.video_branding_config.get("logo_path")))
 
-        export_scope = self.export_scope_var.get() if hasattr(self, "export_scope_var") else "all"
+        export_scope = self.export_scope_var.get() if hasattr(self, "export_scope_var") else ""
         is_clip_only = (export_scope == "selected")
         is_batch_separate = (export_scope == "separate")
 
@@ -278,24 +283,49 @@ class MasterExportMixin:
         clip_count = len(self.nle_project.clips) if has_nle else 1
 
         parts = []
-        if is_clip_only and has_nle and selected_clip_idx is not None and 0 <= selected_clip_idx < len(self.nle_project.clips):
+        if not export_scope:
+            if hasattr(self, "btn_master_export") and self.btn_master_export:
+                self.btn_master_export.configure(
+                    state="disabled",
+                    text="👈 " + ("اختر نوع ونطاق التصدير للبدء" if is_ar else "Select Export Scope to Begin"),
+                )
+            parts.append("👈 يرجى تحديد نوع ونطاق التصدير المطلوب أعلاه" if is_ar else "👈 Please select export scope above")
+        elif is_clip_only and has_nle and selected_clip_idx is not None and 0 <= selected_clip_idx < len(self.nle_project.clips):
             c_info = self.nle_project.clips[selected_clip_idx]
             dur_c = (float(c_info.get("src_end", 0.0)) - float(c_info.get("src_start", 0.0))) / max(0.25, float(c_info.get("speed", 1.0) or 1.0))
             parts.append(f"🎞️ المقطع المحدد (#{selected_clip_idx + 1} - {dur_c:.1f}ث)" if is_ar else f"🎞️ Selected Clip (#{selected_clip_idx + 1} - {dur_c:.1f}s)")
             if hasattr(self, "btn_master_export") and self.btn_master_export:
-                self.btn_master_export.configure(text=f"🚀 تصدير المقطع المحدد فقط (#{selected_clip_idx + 1})" if is_ar else f"🚀 Export Selected Clip Only (#{selected_clip_idx + 1})")
+                self.btn_master_export.configure(
+                    state="normal",
+                    text=f"🚀 تصدير المقطع المحدد فقط (#{selected_clip_idx + 1})" if is_ar else f"🚀 Export Selected Clip Only (#{selected_clip_idx + 1})",
+                )
         elif is_batch_separate:
             parts.append(f"📂 {clip_count} ملفات مستقلة (دفعة واحدة)" if is_ar else f"📂 {clip_count} separate files (batch)")
             if hasattr(self, "btn_master_export") and self.btn_master_export:
-                self.btn_master_export.configure(text=f"📂 تصدير جميع المقاطع منفصلة ({clip_count})" if is_ar else f"📂 Export All Clips Separately ({clip_count})")
+                self.btn_master_export.configure(
+                    state="normal",
+                    text=f"📂 تصدير جميع المقاطع منفصلة ({clip_count})" if is_ar else f"📂 Export All Clips Separately ({clip_count})",
+                )
+        elif is_clip_only:
+            parts.append("🎞️ المقطع المحدد (حدد مقطعاً من التايم لاين)" if is_ar else "🎞️ Selected Clip (select a clip on timeline)")
+            if hasattr(self, "btn_master_export") and self.btn_master_export:
+                self.btn_master_export.configure(
+                    state="normal",
+                    text="🚀 تصدير المقطع المحدد" if is_ar else "🚀 Export Selected Clip",
+                )
         else:
             has_clip_edits = has_nle and inc_timeline and (self.nle_project.has_timeline_cuts_or_clip_fx() or clip_count > 1)
             if has_clip_edits:
                 parts.append(f"🎬 {clip_count} مقاطع (كامل الشريط)" if is_ar else f"🎬 {clip_count} clips (full sequence)")
             elif not inc_timeline:
                 parts.append("🎬 ملف كامل بدون تقطيع" if is_ar else "🎬 Full uncut file")
+            else:
+                parts.append("🎬 كامل المشروع (فيديو مدمج)" if is_ar else "🎬 Full Sequence")
             if hasattr(self, "btn_master_export") and self.btn_master_export:
-                self.btn_master_export.configure(text=self.text("master_export_btn"))
+                self.btn_master_export.configure(
+                    state="normal",
+                    text=self.text("master_export_btn"),
+                )
 
         if inc_framing:
             parts.append(f"📐 {ratio_name}")
@@ -408,7 +438,15 @@ class MasterExportMixin:
                             if is_ar else
                             "Logo watermark is enabled, but no logo file is selected.\nWould you like to choose a logo image now? (Click 'No' to export without logo)"
                         )
-                        if messagebox.askyesno(self.text("app_title"), ask_msg):
+                        from ui_dialogs.modern_prompt_dialog import modern_askyesno
+                        if modern_askyesno(
+                            self,
+                            title=self.text("app_title"),
+                            message=ask_msg,
+                            confirm_text="اختيار اللوجو" if is_ar else "Choose Logo",
+                            cancel_text="بدون لوجو" if is_ar else "Export Without",
+                            icon="🛡️",
+                        ):
                             self._nle_add_element("logo", self.nle_playhead_sec)
                             ref_logos = self.nle_project.all_logo_items() if hasattr(self.nle_project, "all_logo_items") else self.nle_project.logo_items
                             if has_nle and ref_logos:
@@ -466,7 +504,15 @@ class MasterExportMixin:
                 if not is_clip_scope and getattr(self, "_allow_interactive_prompts", True):
                     is_ar = self.language_var.get() == "العربية"
                     ask_msg = "خيار دمج الترجمة مفعل ولكن لم يتم استخراج ترجمة لهذا الفيديو بعد.\nهل تريد اختيار ملف ترجمة خارجي (.srt) لدمجه؟" if is_ar else "Subtitle burning is enabled, but no subtitles were generated yet.\nWould you like to select an external (.srt) file?"
-                    if messagebox.askyesno(self.text("app_title"), ask_msg):
+                    from ui_dialogs.modern_prompt_dialog import modern_askyesno
+                    if modern_askyesno(
+                        self,
+                        title=self.text("app_title"),
+                        message=ask_msg,
+                        confirm_text="اختيار ملف ترجمة" if is_ar else "Choose Subtitle",
+                        cancel_text="بدون ترجمة" if is_ar else "Skip Subtitles",
+                        icon="💬",
+                    ):
                         dlg_title = "اختر ملف الترجمة (.srt)" if is_ar else "Select Subtitle file (.srt)"
                         chosen_srt = filedialog.askopenfilename(
                             parent=self,
@@ -536,7 +582,14 @@ class MasterExportMixin:
         inc_transcript = bool(self.export_opt_transcript_files_var.get()) if hasattr(self, "export_opt_transcript_files_var") else False
 
         # Check export scope: All Timeline Sequence vs Selected Clip Only vs All Clips Separately
-        export_scope = self.export_scope_var.get() if hasattr(self, "export_scope_var") else "all"
+        export_scope = self.export_scope_var.get() if hasattr(self, "export_scope_var") else ""
+        if not export_scope:
+            is_ar = self.language_var.get() == "العربية"
+            messagebox.showwarning(
+                self.text("app_title"),
+                "يرجى تحديد نوع ونطاق التصدير أولاً (كامل المشروع، المقطع المحدد، أو كل مقطع في ملف منفصل)." if is_ar else "Please select the export scope first (Full Sequence, Selected Clip, or Each Clip Separately)."
+            )
+            return
         is_clip_only = (export_scope == "selected")
         is_batch_separate = (export_scope == "separate")
 

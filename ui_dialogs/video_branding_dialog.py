@@ -15,6 +15,8 @@ from video_studio.branding import (
     BANNER_TEXT_COLORS,
 )
 from video_studio.arabic_support import prepare_arabic_for_rendering
+from ui_modules.bidi_text import BidiCanvasText
+from ui_dialogs.modern_prompt_dialog import center_window
 
 
 class VideoBrandingDialog(tk.Toplevel):
@@ -108,16 +110,7 @@ class VideoBrandingDialog(tk.Toplevel):
         self.after(50, self._update_preview)
 
         # Center on parent
-        self.update_idletasks()
-        pw = parent.winfo_width()
-        ph = parent.winfo_height()
-        px = parent.winfo_x()
-        py = parent.winfo_y()
-        dw = self.winfo_width()
-        dh = self.winfo_height()
-        x = max(20, px + (pw - dw) // 2)
-        y = max(20, py + (ph - dh) // 2)
-        self.geometry(f"+{x}+{y}")
+        center_window(self, parent=parent, min_w=820, min_h=780)
 
     def _build_ui(self):
         container = ttk.Frame(self, padding=12)
@@ -340,11 +333,53 @@ class VideoBrandingDialog(tk.Toplevel):
 
         ttk.Label(editor_frame, text=self.app.text("branding_title_text")).grid(row=0, column=1, sticky="w", padx=(0, 6))
         self.cur_text_content_var = tk.StringVar()
-        self.entry_cur_text = ttk.Entry(editor_frame, textvariable=self.cur_text_content_var, justify="right" if self.is_ar else "left")
+        self.entry_cur_text = BidiCanvasText(
+            editor_frame,
+            height=1,
+            single_line=True,
+            placeholder="اكتب النص هنا..." if self.is_ar else "Enter text here...",
+            placeholder_fg="#6e7681",
+            bg="#252b36",
+            fg="#ffffff",
+            insertbackground="#58a6ff",
+            selectbackground="#1f6feb",
+            selectforeground="#ffffff",
+            relief="solid",
+            bd=1,
+            highlightthickness=1,
+            highlightbackground="#3b4455",
+            highlightcolor="#58a6ff",
+            font=("Segoe UI", 9),
+            padx=6,
+            pady=3,
+        )
         self.entry_cur_text.grid(row=0, column=2, columnspan=2, sticky="ew", pady=4)
-        if hasattr(self.app, "_attach_entry_context_menu"):
-            self.app._attach_entry_context_menu(self.entry_cur_text)
-        self.cur_text_content_var.trace_add("write", lambda *_: self._on_cur_text_edited())
+
+        self._syncing_branding_text = False
+
+        def _on_entry_cur_text_change(*_a):
+            if self._syncing_branding_text:
+                return
+            self._syncing_branding_text = True
+            try:
+                self.cur_text_content_var.set(self.entry_cur_text.get())
+                self._on_cur_text_edited()
+            finally:
+                self._syncing_branding_text = False
+
+        def _on_var_branding_text_change(*_a):
+            if self._syncing_branding_text:
+                return
+            self._syncing_branding_text = True
+            try:
+                v = self.cur_text_content_var.get()
+                if v != self.entry_cur_text.get():
+                    self.entry_cur_text.set_text(v)
+            finally:
+                self._syncing_branding_text = False
+
+        self.entry_cur_text.bind("<KeyRelease>", _on_entry_cur_text_change)
+        self.cur_text_content_var.trace_add("write", _on_var_branding_text_change)
 
         # Row 2: Styling (Colors & Size)
         ttk.Label(editor_frame, text=self.app.text("branding_title_bg")).grid(row=1, column=0, sticky="w", padx=(0, 6), pady=4)

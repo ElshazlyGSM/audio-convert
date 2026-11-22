@@ -27,6 +27,7 @@ from video_studio.transitions import (
     list_transitions_by_category,
     render_simulated_transition_frame,
 )
+from ui_dialogs.modern_prompt_dialog import center_window
 
 
 class VideoTransitionDialog(tk.Toplevel):
@@ -81,16 +82,7 @@ class VideoTransitionDialog(tk.Toplevel):
         self._start_preview_loop()
 
         # Center on parent
-        self.update_idletasks()
-        pw = parent.winfo_width()
-        ph = parent.winfo_height()
-        px = parent.winfo_x()
-        py = parent.winfo_y()
-        dw = self.winfo_width()
-        dh = self.winfo_height()
-        x = max(20, px + (pw - dw) // 2)
-        y = max(20, py + (ph - dh) // 2)
-        self.geometry(f"+{x}+{y}")
+        center_window(self, parent=parent, min_w=target_w, min_h=target_h)
 
     def _init_sample_images(self):
         """Prepares two distinct 16:9 sample images for the animated transition preview."""

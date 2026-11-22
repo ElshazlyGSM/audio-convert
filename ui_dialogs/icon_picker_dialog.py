@@ -10,6 +10,8 @@ from tkinter import ttk
 from PIL import Image, ImageTk
 
 from video_studio.icons_library import ICON_PRESETS, render_icon_pil
+from ui_modules.bidi_text import BidiCanvasText
+from ui_dialogs.modern_prompt_dialog import center_window
 
 
 class IconPickerDialog(tk.Toplevel):
@@ -40,14 +42,7 @@ class IconPickerDialog(tk.Toplevel):
         self._refresh_preview()
 
         # Center on parent
-        self.update_idletasks()
-        px = parent.winfo_rootx()
-        py = parent.winfo_rooty()
-        pw = parent.winfo_width()
-        ph = parent.winfo_height()
-        dw = self.winfo_width()
-        dh = self.winfo_height()
-        self.geometry(f"+{max(20, px + (pw - dw) // 2)}+{max(20, py + (ph - dh) // 2)}")
+        center_window(self, parent=parent, min_w=760, min_h=580)
 
     def _build_ui(self):
         self.columnconfigure(0, weight=1)
@@ -126,9 +121,55 @@ class IconPickerDialog(tk.Toplevel):
             text="نص الشارة (للشارات النصية):" if self.is_ar else "Badge Text (optional):",
         )
         self.txt_lbl.grid(row=2, column=0, sticky="w", pady=(2, 2))
-        self.txt_entry = ttk.Entry(right_card, textvariable=self.custom_text_var)
+        self.txt_entry = BidiCanvasText(
+            right_card,
+            height=1,
+            single_line=True,
+            placeholder="اكتب نص الشارة هنا..." if self.is_ar else "Enter badge text here...",
+            placeholder_fg="#6e7681",
+            bg="#252b36",
+            fg="#ffffff",
+            insertbackground="#58a6ff",
+            selectbackground="#1f6feb",
+            selectforeground="#ffffff",
+            relief="solid",
+            bd=1,
+            highlightthickness=1,
+            highlightbackground="#3b4455",
+            highlightcolor="#58a6ff",
+            font=("Segoe UI", 9),
+            padx=6,
+            pady=3,
+        )
         self.txt_entry.grid(row=3, column=0, sticky="ew", pady=(0, 8))
-        self.custom_text_var.trace_add("write", lambda *_: self._refresh_preview())
+        if self.custom_text_var.get():
+            self.txt_entry.set_text(self.custom_text_var.get())
+
+        self._syncing_icon_text = False
+
+        def _on_icon_text_entry_change(*_a):
+            if self._syncing_icon_text:
+                return
+            self._syncing_icon_text = True
+            try:
+                self.custom_text_var.set(self.txt_entry.get())
+                self._refresh_preview()
+            finally:
+                self._syncing_icon_text = False
+
+        def _on_icon_text_var_change(*_a):
+            if self._syncing_icon_text:
+                return
+            self._syncing_icon_text = True
+            try:
+                v = self.custom_text_var.get()
+                if v != self.txt_entry.get():
+                    self.txt_entry.set_text(v)
+            finally:
+                self._syncing_icon_text = False
+
+        self.txt_entry.bind("<KeyRelease>", _on_icon_text_entry_change)
+        self.custom_text_var.trace_add("write", _on_icon_text_var_change)
 
         # Bottom Action Buttons
         bot = ttk.Frame(self, padding=(12, 6, 12, 12))

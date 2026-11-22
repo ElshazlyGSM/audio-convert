@@ -520,6 +520,123 @@ class NLEProjectState:
         self.recompute_timeline(pack_gaps=False)
         return idx + 1
 
+    def can_heal_cut(self, cut_idx: int) -> Tuple[bool, str]:
+        """
+        Determines whether cut_idx (the boundary between self.clips[cut_idx] and
+        self.clips[cut_idx + 1]) is a valid Through Edit that can be healed/merged back
+        seamlessly as if the cut never occurred.
+        """
+        if not self.clips or not (0 <= cut_idx < len(self.clips) - 1):
+            return False, "رقم القطع غير موجود"
+
+        c1 = self.clips[cut_idx]
+        c2 = self.clips[cut_idx + 1]
+
+        # 1. Source media match
+        if c1.get("source") != c2.get("source"):
+            return False, "المقطعان مستخرجان من ملفين مختلفين"
+
+        # 2. Timeline adjacency (no gap and no overlap)
+        tl_end_1 = float(c1.get("tl_start", 0.0)) + float(c1.get("tl_dur", 0.0))
+        tl_start_2 = float(c2.get("tl_start", 0.0))
+        tl_gap = round(tl_start_2 - tl_end_1, 3)
+        if abs(tl_gap) > 0.04:
+            if tl_gap > 0.04:
+                return False, f"يوجد فاصل زمني (فراغ) {tl_gap:.2f}s بين المقطعين في التايم لاين"
+            else:
+                return False, f"يوجد تداخل زمني {abs(tl_gap):.2f}s بين المقطعين في التايم لاين"
+
+        # 3. Source continuity (exact through edit - no frames trimmed, added, or skipped)
+        src_end_1 = float(c1.get("src_end", 0.0))
+        src_start_2 = float(c2.get("src_start", 0.0))
+        src_diff = round(src_start_2 - src_end_1, 3)
+        if abs(src_diff) > 0.04:
+            if src_diff > 0.04:
+                return False, f"تم حذف أو اقتصاص {src_diff:.2f}s من الفيديو عند الفاصل"
+            else:
+                return False, f"يوجد تكرار/تداخل {abs(src_diff):.2f}s في فريمات الفيديو عند الفاصل"
+
+        # 4. Playback speed match
+        spd_1 = float(c1.get("speed", 1.0) or 1.0)
+        spd_2 = float(c2.get("speed", 1.0) or 1.0)
+        if abs(spd_1 - spd_2) > 0.02:
+            return False, f"سرعة التشغيل مختلفة ({spd_1:.2f}x vs {spd_2:.2f}x)"
+
+        # 5. Audio volume and mute status match
+        if bool(c1.get("muted", False)) != bool(c2.get("muted", False)):
+            return False, "حالة كتم الصوت مختلفة بين المقطعين"
+        vol_1 = float(c1.get("volume", 1.0) or 1.0)
+        vol_2 = float(c2.get("volume", 1.0) or 1.0)
+        if abs(vol_1 - vol_2) > 0.03:
+            return False, "مستوى الصوت مختلف بين المقطعين"
+
+        # 6. Audio timeline & source continuity (if independent audio tracking exists)
+        if c1.get("audio_tl_start") is not None and c2.get("audio_tl_start") is not None:
+            a_tl_end_1 = float(c1["audio_tl_start"]) + float(c1.get("audio_tl_dur", 0.0))
+            a_tl_start_2 = float(c2["audio_tl_start"])
+            if abs(a_tl_start_2 - a_tl_end_1) > 0.05:
+                return False, "يوجد تعديل أو إزاحة في مسار صوت التايم لاين"
+        if c1.get("audio_src_start") is not None and c2.get("audio_src_start") is not None:
+            a_src_end_1 = float(c1["audio_src_start"]) + float(c1.get("audio_tl_dur", 0.0)) * spd_1
+            a_src_start_2 = float(c2["audio_src_start"])
+            if abs(a_src_start_2 - a_src_end_1) > 0.05:
+                return False, "يوجد اختلاف في استمرارية فريمات الصوت الأصلية"
+
+        # 7. Transform parameters match (pan_x, pan_y, zoom, flip_h)
+        for param in ("zoom", "pan_x", "pan_y", "flip_h"):
+            v1 = c1.get(param)
+            v2 = c2.get(param)
+            if v1 is not None and v2 is not None:
+                if isinstance(v1, bool):
+                    if v1 != v2:
+                        return False, "إعدادات قلب الفيديو (Flip) مختلفة بين المقطعين"
+                elif abs(float(v1) - float(v2)) > 0.01:
+                    return False, f"إعدادات تحريك/تكبير الفيديو ({param}) مختلفة بين المقطعين"
+
+        return True, "المقطعان متطابقان ومتصلان بدون أي تعديل أو زيادة أو تأخير"
+
+    def heal_cut(self, cut_idx: int) -> bool:
+        """
+        Merges self.clips[cut_idx] and self.clips[cut_idx + 1] into a single contiguous
+        clip, restoring the state as if the cut had never happened.
+        """
+        can_heal, _reason = self.can_heal_cut(cut_idx)
+        if not can_heal:
+            return False
+
+        self.push_undo()
+        c1 = self.clips[cut_idx]
+        c2 = self.clips[cut_idx + 1]
+
+        # Extend c1 to encompass c2
+        c1["src_end"] = c2["src_end"]
+        c1["tl_dur"] = round(float(c1["tl_dur"]) + float(c2["tl_dur"]), 3)
+        c1["tl_end"] = c2["tl_end"]
+
+        # Extend audio duration if tracked
+        if c1.get("audio_tl_dur") is not None and c2.get("audio_tl_dur") is not None:
+            c1["audio_tl_dur"] = round(float(c1["audio_tl_dur"]) + float(c2["audio_tl_dur"]), 3)
+
+        # Merge sub_clips if present
+        if c1.get("sub_clips") or c2.get("sub_clips"):
+            sc1 = c1.get("sub_clips") or [dict(c1)]
+            sc2 = c2.get("sub_clips") or [dict(c2)]
+            c1["sub_clips"] = sc1 + sc2
+
+        # Remove c2
+        self.clips.pop(cut_idx + 1)
+
+        # Renumber clip names
+        for i, cl in enumerate(self.clips):
+            b = cl.get("name", "Clip").split(" #")[0]
+            if len(self.clips) > 1 and not b.startswith("🔇"):
+                cl["name"] = f"{b} #{i + 1}"
+            elif len(self.clips) == 1 and not b.startswith("🔇"):
+                cl["name"] = b
+
+        self.recompute_timeline(pack_gaps=False)
+        return True
+
     def delete_clip(self, clip_idx: int, ripple: Optional[bool] = None) -> bool:
         if not self.clips or not (0 <= clip_idx < len(self.clips)):
             return False

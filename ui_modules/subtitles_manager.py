@@ -767,7 +767,16 @@ class SubtitlesMixin:
         if 0 <= orig_idx < len(segments):
             is_ar = self.language_var.get() == "العربية"
             msg = f"هل أنت متأكد من حذف المقطع #{orig_idx + 1}؟" if is_ar else f"Delete segment #{orig_idx + 1}?"
-            if messagebox.askyesno(self.text("app_title"), msg, parent=self):
+            from ui_dialogs.modern_prompt_dialog import modern_askyesno
+            if modern_askyesno(
+                self,
+                title=self.text("app_title"),
+                message=msg,
+                confirm_text="حذف المقطع" if is_ar else "Delete Segment",
+                cancel_text="إلغاء" if is_ar else "Cancel",
+                is_danger=True,
+                icon="🗑️",
+            ):
                 segments.pop(orig_idx)
                 self.caption_current_result["text"] = "\n".join(s.get("text", "") for s in segments)
                 self.caption_current_result["srt"] = convert.generate_srt_content(segments)

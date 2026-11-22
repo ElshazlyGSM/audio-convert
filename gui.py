@@ -45,6 +45,7 @@ from io import BytesIO
 from pathlib import Path
 from tkinter import colorchooser, filedialog, font as tkfont, messagebox, ttk
 from typing import Any, Dict, List, Optional, Tuple, Union
+from ui_dialogs.modern_prompt_dialog import modern_showinfo, modern_showwarning, modern_showerror, modern_askyesno
 
 import numpy as np
 from PIL import Image, ImageTk
@@ -146,7 +147,7 @@ TRANSLATIONS = {
         "cancel": "Cancel",
         "canceling": "Canceling...",
         "canceled": "Canceled",
-        "close_running": "An operation is running. Stop it and close?",
+        "close_running": "An operation is currently in progress.\nDo you want to cancel the operation and exit?",
         "play_file": "▶ Play",
         "pause_file": "Pause",
         "stop_file": "■ Stop",
@@ -431,7 +432,7 @@ TRANSLATIONS = {
         "cancel": "إيقاف",
         "canceling": "جاري الإيقاف...",
         "canceled": "تم الإيقاف",
-        "close_running": "في عملية شغالة. أوقفها وأقفل البرنامج؟",
+        "close_running": "توجد عملية معالجة قيد التشغيل حالياً.\nهل ترغب في إيقاف العملية وإغلاق التطبيق؟",
         "play_file": "▶ تشغيل",
         "pause_file": "إيقاف مؤقت",
         "stop_file": "■ إيقاف",
@@ -1384,6 +1385,12 @@ class SongCoverApp(
         except Exception:
             pass
         self._set_window_immersive_dark_mode(window, is_dark)
+        try:
+            from ui_dialogs.modern_prompt_dialog import center_window
+            center_window(window, parent=self)
+            window.after(60, lambda w=window: center_window(w, parent=self))
+        except Exception:
+            pass
 
     def toggle_theme(self):
         new_theme = "light" if self.theme_var.get() == "dark" else "dark"
@@ -3149,7 +3156,10 @@ class SongCoverApp(
             if _lbl not in _seen_p:
                 _seen_p.add(_lbl)
                 c_preset_items.append((k, _lbl))
+        custom_lbl = "✨ تعديل يدوي مخصص" if is_ar else "✨ Custom Manual Adjustment"
+        c_preset_items.append(("custom", custom_lbl))
         self._studio_color_preset_map = {d: k for k, d in c_preset_items}
+        self._studio_color_preset_rev = {k: d for k, d in c_preset_items}
         self._studio_color_preset_var = tk.StringVar(value=c_preset_items[0][1])
 
         preset_frame = ttk.Frame(self.ctx_frame_color)
@@ -3805,7 +3815,7 @@ class SongCoverApp(
         exp_scope_group.columnconfigure(1, weight=1)
         exp_scope_group.columnconfigure(2, weight=1)
 
-        self.export_scope_var = tk.StringVar(value="all")
+        self.export_scope_var = tk.StringVar(value="")
         self.rdo_scope_all = ttk.Radiobutton(
             exp_scope_group,
             text="🎬 كامل المشروع (فيديو مدمج)" if is_ar else "🎬 Full Sequence (Single Video)",
@@ -3940,9 +3950,10 @@ class SongCoverApp(
 
         self.btn_master_export = ttk.Button(
             self.ctx_frame_export,
-            text=self.text("master_export_btn"),
+            text="👈 " + ("اختر نوع ونطاق التصدير للبدء" if is_ar else "Select Export Scope to Begin"),
             command=self.start_master_export,
             style="Action.TButton",
+            state="disabled",
         )
         self.btn_master_export.grid(row=7, column=0, sticky="ew", pady=(2, 2))
 
@@ -4216,7 +4227,7 @@ class SongCoverApp(
 
     def capture_current_frame_snapshot(self):
         if not self.input_path or not self.input_path.is_file() or not convert.has_video_stream(self.input_path):
-            messagebox.showwarning(self.text("app_title"), self.text("video_required"))
+            modern_showwarning(self, title=self.text("app_title"), message=self.text("video_required"))
             return
         is_ar = self.language_var.get() == "العربية"
         out_dir = self.output_dir or (self.input_path.parent / "output")
@@ -4257,9 +4268,9 @@ class SongCoverApp(
             self._append_log(f"[Cover Snapshot] {out_file}\n")
             if hasattr(self, "davinci_timeline"):
                 self.davinci_timeline.show_hud_toast("📸 " + ("تم حفظ لقطة الغلاف الاحترافية!" if is_ar else "Cover Snapshot Saved!"))
-            messagebox.showinfo(self.text("app_title"), f"{msg}\n\n{out_file}")
+            modern_showinfo(self, title=self.text("app_title"), message=f"{msg}\n\n{out_file}", icon="📸")
         except Exception as exc:
-            messagebox.showerror(self.text("app_title"), f"Snapshot failed: {exc}")
+            modern_showerror(self, title=self.text("app_title"), message=f"Snapshot failed: {exc}")
 
 
 
@@ -4554,10 +4565,22 @@ class SongCoverApp(
                 self.studio_color_mode_combo.configure(values=[d for _, d in m_items])
                 self._studio_color_mode_var.set(self._studio_color_mode_rev.get(cur_m_key, m_items[0][1]))
             self.lbl_color_preset.configure(text="فلتر جاهز:" if is_ar else "Preset:")
-            c_preset_items = [(k, info["label_ar"] if is_ar else info["label_en"]) for k, info in COLOR_PRESETS.items()]
+            cur_p_key = "original"
+            if hasattr(self, "_studio_color_preset_var") and hasattr(self, "_studio_color_preset_map"):
+                cur_p_key = self._studio_color_preset_map.get(self._studio_color_preset_var.get(), "original")
+            c_preset_items = []
+            _seen_p = set()
+            for k, info in COLOR_PRESETS.items():
+                _lbl = info["label_ar"] if is_ar else info["label_en"]
+                if _lbl not in _seen_p:
+                    _seen_p.add(_lbl)
+                    c_preset_items.append((k, _lbl))
+            custom_lbl = "✨ تعديل يدوي مخصص" if is_ar else "✨ Custom Manual Adjustment"
+            c_preset_items.append(("custom", custom_lbl))
             self._studio_color_preset_map = {d: k for k, d in c_preset_items}
+            self._studio_color_preset_rev = {k: d for k, d in c_preset_items}
             self.studio_color_preset_combo.configure(values=[d for _, d in c_preset_items])
-            self._studio_color_preset_var.set(c_preset_items[0][1])
+            self._studio_color_preset_var.set(self._studio_color_preset_rev.get(cur_p_key, c_preset_items[0][1]))
             self.lbl_col_br.configure(text="إضاءة %:" if is_ar else "Bright %:")
             self.lbl_col_ct.configure(text="تباين %:" if is_ar else "Contrast %:")
             self.lbl_col_st.configure(text="تشبع %:" if is_ar else "Saturate %:")
@@ -4954,7 +4977,7 @@ class SongCoverApp(
                 self.after(0, lambda: self._show_update_dialog_popup(res, is_manual=True, is_ar=is_ar))
             except Exception as e:
                 err_text = f"تعذر التحقق من التحديثات: {e}" if is_ar else f"Could not check for updates: {e}"
-                self.after(0, lambda: messagebox.showwarning("ClipCraft Studio", err_text))
+                self.after(0, lambda: modern_showwarning(self, title="ClipCraft Studio", message=err_text))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -5038,7 +5061,7 @@ class SongCoverApp(
         except Exception as e:
             is_ar = (getattr(self, "language_var", None) and self.language_var.get() == "العربية")
             err_msg = f"تعذر فتح نافذة التفعيل: {e}" if is_ar else f"Failed to open activation dialog: {e}"
-            messagebox.showerror("ClipCraft Studio", err_msg)
+            modern_showerror(self, title="ClipCraft Studio", message=err_msg)
 
     def _on_license_activated(self):
         self._check_and_enforce_license()
@@ -5662,6 +5685,8 @@ class SongCoverApp(
         self.media_files = convert.collect_media_files(self.input_path, self.output_dir)
         if hasattr(self, "export_custom_name_var"):
             self.export_custom_name_var.set("")
+        if hasattr(self, "export_scope_var"):
+            self.export_scope_var.set("")
         if hasattr(self, "_update_export_name_preview"):
             self._update_export_name_preview()
 
@@ -6076,6 +6101,9 @@ class SongCoverApp(
         # Invalidate composed video cache so new colors are immediately reflected
         if hasattr(self, "_ready_composed_video"):
             self._ready_composed_video = None
+
+        if hasattr(self, "_sync_studio_color_controls"):
+            self._sync_studio_color_controls()
 
         # Refresh Studio Canvas which renders calibrated, studio-grade color grading
         if hasattr(self, "player_studio_canvas") and getattr(self, "studio_live_preview_mode", False):
@@ -6508,7 +6536,15 @@ class SongCoverApp(
                 f"Would you like to restore all edits and resume work?"
             )
 
-            if messagebox.askyesno(self.text("app_title"), msg):
+            from ui_dialogs.modern_prompt_dialog import modern_askyesno
+            if modern_askyesno(
+                self,
+                title=self.text("app_title"),
+                message=msg,
+                confirm_text="استعادة الجلسة" if is_ar else "Restore Session",
+                cancel_text="تجاهل" if is_ar else "Ignore",
+                icon="🚨",
+            ):
                 self.restore_saved_session(rec_data)
             else:
                 clear_autosave()
@@ -6523,9 +6559,10 @@ class SongCoverApp(
         try:
             media_path = Path(session_data["media_path"])
             if not media_path.is_file():
-                messagebox.showerror(
-                    self.text("app_title"),
-                    "تعذر العثور على ملف الفيديو على القرص." if is_ar else "Media file not found on disk."
+                modern_showerror(
+                    self,
+                    title=self.text("app_title"),
+                    message="تعذر العثور على ملف الفيديو على القرص." if is_ar else "Media file not found on disk.",
                 )
                 return
 
@@ -6561,7 +6598,7 @@ class SongCoverApp(
             self._show_undo_toast(succ_msg)
             self._append_log(f"\n{succ_msg}\n")
         except Exception as e:
-            messagebox.showerror(self.text("app_title"), f"Error restoring session: {e}")
+            modern_showerror(self, title=self.text("app_title"), message=f"Error restoring session: {e}")
 
     def _manual_restore_session(self):
         """
@@ -6570,9 +6607,10 @@ class SongCoverApp(
         is_ar = self.language_var.get() == "العربية"
         data = load_session_state()
         if not data or not data.get("media_path") or not Path(data["media_path"]).is_file():
-            messagebox.showinfo(
-                self.text("app_title"),
-                "لا توجد جلسة عمل محفوظة حالياً لاستعادتها." if is_ar else "No saved session found to restore."
+            modern_showinfo(
+                self,
+                title=self.text("app_title"),
+                message="لا توجد جلسة عمل محفوظة حالياً لاستعادتها." if is_ar else "No saved session found to restore.",
             )
             return
         m_name = Path(data["media_path"]).name
@@ -6589,7 +6627,15 @@ class SongCoverApp(
             f"✂️ Clips: {n_clips}\n"
             f"⏱️ Saved: {time_str}"
         )
-        if messagebox.askyesno(self.text("app_title"), q):
+        from ui_dialogs.modern_prompt_dialog import modern_askyesno
+        if modern_askyesno(
+            self,
+            title=self.text("app_title"),
+            message=q,
+            confirm_text="استعادة الجلسة" if is_ar else "Restore Session",
+            cancel_text="إلغاء" if is_ar else "Cancel",
+            icon="💾",
+        ):
             self.restore_saved_session(data)
 
     def _handle_undo_event(self, event=None):
@@ -6614,9 +6660,10 @@ class SongCoverApp(
         """
         is_ar = self.language_var.get() == "العربية"
         if not getattr(self, "input_path", None) or not self.input_path.is_file():
-            messagebox.showwarning(
-                self.text("app_title"),
-                "يرجى فتح ملف وسائط أو فيديو أولاً لحفظ المشروع." if is_ar else "Please open a media file first to save a project."
+            modern_showwarning(
+                self,
+                title=self.text("app_title"),
+                message="يرجى فتح ملف وسائط أو فيديو أولاً لحفظ المشروع." if is_ar else "Please open a media file first to save a project.",
             )
             return
 
@@ -6651,9 +6698,10 @@ class SongCoverApp(
             if hasattr(self, "davinci_timeline"):
                 self.davinci_timeline.show_hud_toast("💾 " + ("تم حفظ المشروع!" if is_ar else "Project Saved!"))
         else:
-            messagebox.showerror(
-                self.text("app_title"),
-                "حدث خطأ أثناء حفظ ملف المشروع." if is_ar else "Failed to save project file."
+            modern_showerror(
+                self,
+                title=self.text("app_title"),
+                message="حدث خطأ أثناء حفظ ملف المشروع." if is_ar else "Failed to save project file.",
             )
 
     def open_project(self, target_path: Optional[Union[str, Path]] = None):
@@ -6676,17 +6724,19 @@ class SongCoverApp(
             target_path = Path(target_path)
 
         if not target_path.is_file():
-            messagebox.showerror(
-                self.text("app_title"),
-                "ملف المشروع المحدد غير موجود على القرص." if is_ar else "The specified project file does not exist."
+            modern_showerror(
+                self,
+                title=self.text("app_title"),
+                message="ملف المشروع المحدد غير موجود على القرص." if is_ar else "The specified project file does not exist.",
             )
             return
 
         data = load_project_file(target_path)
         if not data or not isinstance(data, dict):
-            messagebox.showerror(
-                self.text("app_title"),
-                "تعذر قراءة ملف المشروع أو أن الصيغة غير مدعومة." if is_ar else "Could not load or parse project file."
+            modern_showerror(
+                self,
+                title=self.text("app_title"),
+                message="تعذر قراءة ملف المشروع أو أن الصيغة غير مدعومة." if is_ar else "Could not load or parse project file.",
             )
             return
 
@@ -6699,7 +6749,15 @@ class SongCoverApp(
                 if is_ar else
                 f"⚠️ Could not find the associated media file:\n\n{media_str or 'Not specified'}\n\nWould you like to locate it now?"
             )
-            if messagebox.askyesno(self.text("app_title"), msg):
+            from ui_dialogs.modern_prompt_dialog import modern_askyesno
+            if modern_askyesno(
+                self,
+                title=self.text("app_title"),
+                message=msg,
+                confirm_text="تحديد مكان الملف" if is_ar else "Locate Media File",
+                cancel_text="إلغاء" if is_ar else "Cancel",
+                icon="⚠️",
+            ):
                 loc = filedialog.askopenfilename(
                     title="تحديد ملف الوسائط للمشروع" if is_ar else "Locate Project Media File",
                     filetypes=[("Media Files", "*.*")],
@@ -6733,7 +6791,7 @@ class SongCoverApp(
             if hasattr(self, "davinci_timeline"):
                 self.davinci_timeline.show_hud_toast("🕒 " + msg)
             else:
-                messagebox.showinfo(self.text("app_title"), msg)
+                modern_showinfo(self, title=self.text("app_title"), message=msg)
             return
 
         menu = tk.Menu(self, tearoff=0, font=("Segoe UI", 9))
@@ -6811,7 +6869,7 @@ class SongCoverApp(
         """Starts AI audio transcription directly, switching smoothly to the Auto-Caption Studio."""
         is_ar = self.language_var.get() == "العربية"
         if not self._single_media_file_selected():
-            messagebox.showwarning(self.text("app_title"), self.text("choose_single_trim"))
+            modern_showwarning(self, title=self.text("app_title"), message=self.text("choose_single_trim"))
             return
         if hasattr(self, "export_opt_transcript_files_var"):
             self.export_opt_transcript_files_var.set(True)
@@ -8689,15 +8747,38 @@ class SongCoverApp(
                 ttk.Button(top_r, text="⭐ تغيير الأيقونة" if is_ar else "⭐ Change Icon", command=_chg_icon, style="Player.TButton").grid(row=0, column=0, padx=(0, 4))
                 btxt_var = tk.StringVar(value=item.get("text", ""))
 
-                def _on_btxt(*_a):
-                    item["text"] = btxt_var.get()
+                bent = BidiCanvasText(
+                    top_r,
+                    height=1,
+                    single_line=True,
+                    placeholder="نص الشارة..." if is_ar else "Badge text...",
+                    placeholder_fg="#6e7681",
+                    bg="#252b36",
+                    fg="#ffffff",
+                    insertbackground="#58a6ff",
+                    selectbackground="#1f6feb",
+                    selectforeground="#ffffff",
+                    relief="solid",
+                    bd=1,
+                    highlightthickness=1,
+                    highlightbackground="#3b4455",
+                    highlightcolor="#58a6ff",
+                    font=("Segoe UI", 9),
+                    padx=6,
+                    pady=3,
+                )
+                bent.grid(row=0, column=1, sticky="ew")
+                if item.get("text", ""):
+                    bent.set_text(str(item["text"]))
+
+                def _on_bent_change(*_a):
+                    val = bent.get()
+                    item["text"] = val
+                    btxt_var.set(val)
                     self._overlay_pil_cache.clear()
                     self._render_player_studio_canvas()
 
-                btxt_var.trace_add("write", _on_btxt)
-                bent = ttk.Entry(top_r, textvariable=btxt_var)
-                bent.grid(row=0, column=1, sticky="ew")
-                self._attach_entry_context_menu(bent)
+                bent.bind("<KeyRelease>", _on_bent_change)
 
             self._build_overlay_xy_numeric_row(self.item_prop_card, 2, "V2", item, m_idx)
 
@@ -9244,11 +9325,49 @@ class SongCoverApp(
     def open_folder(self, path):
         if not path:
             return
-        path.mkdir(exist_ok=True)
-        if sys.platform.startswith("win"):
-            os.startfile(path)
-        else:
-            subprocess.Popen(["xdg-open", str(path)])
+        try:
+            p = Path(path).resolve()
+            p.mkdir(parents=True, exist_ok=True)
+            if sys.platform.startswith("win"):
+                os.startfile(p)
+            else:
+                subprocess.Popen(["xdg-open", str(p)])
+        except Exception as ex:
+            logger.warning(f"Failed to open folder {path}: {ex}")
+
+    def reveal_output(self, target_dir=None, last_file=None):
+        """
+        Reveals exported file or folder in File Explorer / system file manager.
+        Selects the exported file if available, or opens the target directory.
+        """
+        try:
+            t_dir = target_dir or getattr(self, "_last_exported_dir", None) or self.output_dir
+            if not t_dir and getattr(self, "input_path", None):
+                t_dir = self.input_path.parent / "output"
+            l_file = last_file or getattr(self, "_last_exported_file", None)
+            opened = False
+            if l_file:
+                try:
+                    l_path = Path(l_file).resolve()
+                    if l_path.is_file():
+                        if sys.platform.startswith("win"):
+                            # Must pass _show_window=True because _NoWindowPopen hides child processes by default!
+                            subprocess.Popen(["explorer", f"/select,{str(l_path)}"], _show_window=True)
+                            opened = True
+                        if not t_dir:
+                            t_dir = l_path.parent
+                except Exception as e:
+                    logger.warning(f"Could not select file in explorer: {e}")
+            if not opened:
+                p_dir = Path(t_dir if t_dir else (self.output_dir or Path.cwd() / "output")).resolve()
+                self.open_folder(p_dir)
+        except Exception as ex:
+            logger.warning(f"Could not reveal output folder/file: {ex}")
+            if t_dir:
+                try:
+                    self.open_folder(Path(t_dir).resolve())
+                except Exception:
+                    pass
 
     def _begin_operation(self, operation, button):
         self.cancel_event.clear()
@@ -9320,7 +9439,7 @@ class SongCoverApp(
         if not self.input_path or not self.media_files:
             return
         if self.custom_cover_var.get() and not self.custom_cover_path:
-            messagebox.showwarning(self.text("app_title"), self.text("choose_cover_first"))
+            modern_showwarning(self, title=self.text("app_title"), message=self.text("choose_cover_first"))
             return
 
         output_ext = self.selected_output_ext()
@@ -9390,7 +9509,7 @@ class SongCoverApp(
             return
         video_files = self.video_files()
         if not self.input_path or not video_files:
-            messagebox.showwarning(self.text("app_title"), self.text("no_videos"))
+            modern_showwarning(self, title=self.text("app_title"), message=self.text("no_videos"))
             return
 
         video_format = self.selected_video_format()
@@ -9506,6 +9625,8 @@ class SongCoverApp(
         dlg = VideoColorDialog(self)
         self._apply_theme_to_toplevel(dlg)
         dlg.wait_window()
+        if hasattr(self, "_sync_studio_color_controls"):
+            self._sync_studio_color_controls()
         self._refresh_master_export_summary()
         self._render_player_studio_canvas()
 
@@ -9577,13 +9698,13 @@ class SongCoverApp(
         if self.worker and self.worker.is_alive():
             return
         if not self.input_path or not self.input_path.is_file():
-            messagebox.showwarning(self.text("app_title"), self.text("choose_single_trim"))
+            modern_showwarning(self, title=self.text("app_title"), message=self.text("choose_single_trim"))
             return
 
         start_time = self.trim_start_var.get().strip()
         end_time = self.trim_end_var.get().strip()
         if not start_time or not end_time:
-            messagebox.showwarning(self.text("app_title"), self.text("trim_times_required"))
+            modern_showwarning(self, title=self.text("app_title"), message=self.text("trim_times_required"))
             return
 
         is_video = convert.has_video_stream(self.input_path) or (self.input_path.suffix.lower() in convert.VIDEO_EXTS)
@@ -9614,7 +9735,7 @@ class SongCoverApp(
             try:
                 configs = self._build_branding_configs(remap_subs_to_nle=False)
             except Exception as exc:
-                messagebox.showerror(self.text("app_title"), f"Error preparing branding: {exc}")
+                modern_showerror(self, title=self.text("app_title"), message=f"Error preparing branding: {exc}")
                 return
             if configs is None:
                 return
@@ -9679,7 +9800,7 @@ class SongCoverApp(
             return
         url = self.youtube_url_var.get().strip()
         if not url:
-            messagebox.showwarning(self.text("app_title"), self.text("youtube_url_required"))
+            modern_showwarning(self, title=self.text("app_title"), message=self.text("youtube_url_required"))
             return
 
         self._clear_log()
@@ -9719,7 +9840,7 @@ class SongCoverApp(
             return
         url = self.youtube_url_var.get().strip()
         if not url:
-            messagebox.showwarning(self.text("app_title"), self.text("youtube_url_required"))
+            modern_showwarning(self, title=self.text("app_title"), message=self.text("youtube_url_required"))
             return
         if not self.youtube_formats:
             self.start_fetch_youtube_formats()
@@ -9777,6 +9898,7 @@ class SongCoverApp(
         sys.stderr = writer
 
         try:
+            self._last_exported_dir = self.output_dir or (Path.cwd() / "output")
             convert.download_youtube(
                 url,
                 output_dir=self.output_dir,
@@ -9824,6 +9946,7 @@ class SongCoverApp(
         sys.stderr = writer
 
         try:
+            self._last_exported_dir = self.output_dir or (self.input_path.parent / "output" if getattr(self, "input_path", None) else None)
             convert.main(
                 output_ext=output_ext,
                 input_dir=self.input_path,
@@ -9906,6 +10029,9 @@ class SongCoverApp(
                 silence_config=silence_config,
             )
             if output_path:
+                self.output_dir = Path(output_path).parent
+                self._last_exported_file = Path(output_path)
+                self._last_exported_dir = Path(output_path).parent
                 self.messages.put(f"Saved: {output_path}\n")
                 self.messages.put("\n__DONE__")
             else:
@@ -10095,6 +10221,7 @@ class SongCoverApp(
         self._master_export_rendering = False
         self._last_progress_state = None
         self._last_live_timer_tick = 0.0
+        cur_op = getattr(self, "active_operation", None)
         self._restore_operation_buttons()
         self.progress.stop()
         if not failed and not canceled:
@@ -10112,13 +10239,24 @@ class SongCoverApp(
         if failed:
             err_msg = getattr(self, "last_error_message", None)
             display_err = f"{self.text('error_check_log')}\n\n{err_msg}" if err_msg else self.text("error_check_log")
-            messagebox.showerror(self.text("app_title"), display_err)
+            from ui_dialogs.modern_prompt_dialog import modern_showerror
+            modern_showerror(self, title=self.text("app_title"), message=display_err)
             if hasattr(self, "log_visible") and not self.log_visible and hasattr(self, "toggle_log_drawer"):
                 self.toggle_log_drawer()
         elif not canceled:
             is_ar = (getattr(self, "language_var", None) and self.language_var.get() == "العربية")
             last_file = getattr(self, "_last_exported_file", None)
             batch_count = getattr(self, "_last_batch_count", None)
+
+            # Open folder / reveal file immediately so the user doesn't have to wait for alert dismissal
+            should_open = True
+            if hasattr(self, "open_output_var"):
+                try:
+                    should_open = bool(self.open_output_var.get())
+                except Exception:
+                    should_open = True
+            if should_open:
+                self.reveal_output(target_dir, last_file)
 
             if batch_count and batch_count > 1:
                 title_msg = "اكتمل التصدير" if is_ar else "Export Complete"
@@ -10144,16 +10282,8 @@ class SongCoverApp(
                 title_msg = self.text("app_title")
                 body_msg = self.text("files_ready")
 
-            messagebox.showinfo(title_msg, body_msg)
-
-            if target_dir and (self.open_output_var.get() or getattr(self, "active_operation", "") == "master_export"):
-                if last_file and last_file.exists() and sys.platform.startswith("win"):
-                    try:
-                        subprocess.Popen(f'explorer /select,"{last_file}"')
-                    except Exception:
-                        self.open_folder(target_dir)
-                else:
-                    self.open_folder(target_dir)
+            from ui_dialogs.modern_prompt_dialog import modern_showinfo
+            modern_showinfo(self, title=title_msg, message=body_msg, icon="🎉")
 
     def _finish_fetch_youtube_formats(self):
         self._restore_operation_buttons()
@@ -10412,7 +10542,16 @@ class SongCoverApp(
 
     def close_app(self):
         if (self.worker and self.worker.is_alive()) or (self.caption_thread and self.caption_thread.is_alive()):
-            if not messagebox.askyesno(self.text("app_title"), self.text("close_running")):
+            from ui_dialogs.modern_prompt_dialog import modern_askyesno
+            is_ar = (getattr(self, "current_lang", "ar") == "ar" or (getattr(self, "language_var", None) and self.language_var.get() == "العربية"))
+            if not modern_askyesno(
+                self,
+                title=self.text("app_title"),
+                message=self.text("close_running"),
+                confirm_text="إيقاف وإغلاق" if is_ar else "Stop & Exit",
+                cancel_text="متابعة العمل" if is_ar else "Keep Running",
+                is_danger=True,
+            ):
                 return
             self.cancel_event.set()
             self.caption_cancel_event.set()

@@ -699,11 +699,11 @@ class DaVinciTimelinePanel(ttk.Frame):
         templates = app.get_saved_overlay_templates() if hasattr(app, "get_saved_overlay_templates") else {}
         ar = self._is_ar()
 
-        menu = tk.Menu(self, tearoff=0, bg="#161920", fg="#c9d1d9", activebackground="#1f6feb", activeforeground="#ffffff")
+        menu = self._create_dark_menu()
 
         if templates:
             menu.add_command(
-                label="⚡ تطبيق قالب محفوظ على الفيديو:" if ar else "⚡ Apply Saved Template:",
+                label="⚡ " + ("قوالب محفوظة:" if ar else "Saved Templates:"),
                 state="disabled",
             )
             for t_name in list(templates.keys())[:8]:
@@ -714,11 +714,11 @@ class DaVinciTimelinePanel(ttk.Frame):
             menu.add_separator()
 
         menu.add_command(
-            label="💾 حفظ عناصر التايم لاين كقالب جديد..." if ar else "💾 Save Current Overlays as Template...",
+            label="💾 " + ("حفظ كقالب جديد..." if ar else "Save Current as Template..."),
             command=self._quick_save_template_prompt,
         )
         menu.add_command(
-            label="⭐ إدارة وتخصيص القوالب..." if ar else "⭐ Manage Overlay Templates...",
+            label="⭐ " + ("إدارة وتخصيص القوالب..." if ar else "Manage Overlay Templates..."),
             command=lambda: app.open_overlay_templates_dialog() if hasattr(app, "open_overlay_templates_dialog") else None,
         )
 
@@ -729,14 +729,36 @@ class DaVinciTimelinePanel(ttk.Frame):
         except Exception:
             app.open_overlay_templates_dialog()
 
+    def _create_dark_menu(self, master=None) -> tk.Menu:
+        m = master or self
+        return tk.Menu(
+            m,
+            tearoff=0,
+            bg="#161920",
+            fg="#e6edf3",
+            activebackground="#1f6feb",
+            activeforeground="#ffffff",
+            activeborderwidth=0,
+            relief="flat",
+            bd=1,
+            font=("Segoe UI", 9),
+        )
+
     def _quick_save_template_prompt(self):
-        app = getattr(self, "app", None)
+        app = getattr(self, "app", None) or self._get_app()
         if not app:
             return
-        from tkinter import simpledialog
+        from ui_dialogs.modern_prompt_dialog import ask_modern_string
         ar = self._is_ar()
         prompt = "أدخل اسماً لحفظ عناصر التايم لاين الحالية كقالب:" if ar else "Enter name to save current timeline overlays:"
-        name = simpledialog.askstring(app.text("app_title"), prompt, parent=self)
+        name = ask_modern_string(
+            parent=self,
+            title="حفظ قالب جديد" if ar else "Save New Template",
+            prompt=prompt,
+            initial_value="قالب القناة الافتراضي" if ar else "Default Channel Template",
+            icon="💾",
+            is_ar=ar,
+        )
         if name and name.strip():
             ok, msg = app.save_overlay_template(name.strip())
             if ok:
@@ -747,22 +769,22 @@ class DaVinciTimelinePanel(ttk.Frame):
 
     def _show_add_track_menu(self):
         ar = self._is_ar()
-        m = tk.Menu(self, tearoff=0)
+        m = self._create_dark_menu()
         m.add_command(
-            label="🎵 " + ("إضافة ملف صوتي / موسيقى (مسار A2)" if ar else "Add Audio File / Music (Track A2)"),
+            label="🎵 " + ("مسار صوتي / موسيقى (A2)" if ar else "Audio Track (A2)"),
             command=lambda: self.add_audio_file_dialog(self.playhead_sec),
         )
         m.add_separator()
         m.add_command(
-            label="📝 " + ("طبقة نصوص إضافية (Text Track)" if ar else "Add Text Track"),
+            label="📝 " + ("طبقة نصوص (Text)" if ar else "Text Track"),
             command=lambda: self.add_extra_track("text"),
         )
         m.add_command(
-            label="⭐ " + ("طبقة وسائط / أيقونات (Media Track)" if ar else "Add Media/Icon Track"),
+            label="⭐ " + ("طبقة وسائط / أيقونات (Media)" if ar else "Media Track"),
             command=lambda: self.add_extra_track("media"),
         )
         m.add_command(
-            label="🛡️ " + ("طبقة لوجو إضافية (Logo Track)" if ar else "Add Logo Track"),
+            label="🛡️ " + ("طبقة لوجو (Logo)" if ar else "Logo Track"),
             command=lambda: self.add_extra_track("logo"),
         )
         try:
@@ -999,13 +1021,13 @@ class DaVinciTimelinePanel(ttk.Frame):
         if not self.on_split_silences:
             return
         ar = self._is_ar()
-        menu = tk.Menu(self, tearoff=0)
+        menu = self._create_dark_menu()
         menu.add_command(
-            label="⚡ " + ("فصل وحذف السكتات تلقائياً في التايم لاين" if ar else "Auto-Cut & Remove Silences on Timeline"),
+            label="⚡ " + ("حذف السكتات تلقائياً" if ar else "Auto-Remove Silences"),
             command=lambda: self.on_split_silences(True),
         )
         menu.add_command(
-            label="🔇 " + ("تقسيم السكتات كمقاطع صامتة للمراجعة اليدوية" if ar else "Split Silences as Muted Clips for Review"),
+            label="🔇 " + ("تقسيم السكتات للمراجعة" if ar else "Split Silences for Review"),
             command=lambda: self.on_split_silences(False),
         )
         try:
@@ -1837,9 +1859,82 @@ class DaVinciTimelinePanel(ttk.Frame):
         msg = f"تمت إزالة الانتقال من القطع #{cut_idx+1} (قطع مباشر)" if self._is_ar() else f"Transition removed from cut #{cut_idx+1}"
         self.show_hud_toast(msg)
 
+    def heal_cut_seam(self, cut_idx: int):
+        """Merges two contiguous untouched clips back into one (Through Edit healing)."""
+        ar = self._is_ar()
+        if not hasattr(self.nle, "can_heal_cut") or not hasattr(self.nle, "heal_cut"):
+            return
+        can_heal, reason = self.nle.can_heal_cut(cut_idx)
+        if not can_heal:
+            self.show_hud_toast(f"⚠️ {reason}" if ar else f"⚠️ Cannot heal cut: {reason}")
+            return
+
+        app = self._get_app()
+        if app and hasattr(app, "push_app_undo"):
+            app.push_app_undo(f"لحام القطع #{cut_idx+1} (دمج المقطعين)", f"Heal cut #{cut_idx+1}")
+
+        success = self.nle.heal_cut(cut_idx)
+        if not success:
+            self.show_hud_toast("⚠️ تعذر لحام القطع" if ar else "⚠️ Failed to heal cut")
+            return
+
+        # Clean up and shift transitions down
+        tc = self._get_transitions_config()
+        clip_map = tc.get("clip_transitions", {})
+        new_clip_map = {}
+        for k, v in clip_map.items():
+            try:
+                k_int = int(k)
+                if k_int < cut_idx:
+                    new_clip_map[str(k_int)] = v
+                elif k_int > cut_idx:
+                    new_clip_map[str(k_int - 1)] = v
+            except ValueError:
+                pass
+        tc["clip_transitions"] = new_clip_map
+        if not new_clip_map and not tc.get("apply_to_all", False):
+            tc["enabled"] = False
+
+        # Selection fix
+        if self.selected_ref and self.selected_ref[0] in ("clip", "V1_clip", "A1_clip"):
+            sel_idx = self.selected_ref[1]
+            if sel_idx >= cut_idx + 1:
+                new_sel_idx = max(cut_idx, sel_idx - 1)
+                self.selected_ref = (self.selected_ref[0], new_sel_idx)
+                self.selected_items = {self.selected_ref}
+            elif sel_idx == cut_idx:
+                self.selected_items = {self.selected_ref}
+            if self.on_select:
+                self.on_select(self.selected_ref)
+
+        if app and hasattr(app, "active_playback_clip_idx"):
+            if app.active_playback_clip_idx > cut_idx:
+                app.active_playback_clip_idx = max(0, app.active_playback_clip_idx - 1)
+
+        self._sync_and_redraw_transitions()
+        self.redraw()
+
+        if app:
+            if hasattr(app, "_save_settings"):
+                app._save_settings()
+            if hasattr(app, "_refresh_master_export_summary"):
+                app._refresh_master_export_summary()
+            if hasattr(app, "_update_inspector_properties"):
+                app._update_inspector_properties()
+            if hasattr(app, "_render_player_studio_canvas"):
+                app._ready_composed_video = None
+                app._render_player_studio_canvas()
+
+        toast_msg = (
+            f"🔗 تم لحام القطع #{cut_idx+1} بنجاح"
+            if ar else
+            f"🔗 Cut #{cut_idx+1} healed successfully"
+        )
+        self.show_hud_toast(toast_msg)
+
     def _show_cut_transition_menu(self, event, cut_idx: int, has_trans: bool, t_key: str, t_dur: float):
         ar = self._is_ar()
-        menu = tk.Menu(self, tearoff=0)
+        menu = self._create_dark_menu()
         app = self._get_app()
         cur_k = "smoothleft"
         cur_dur = 0.5
@@ -1851,38 +1946,54 @@ class DaVinciTimelinePanel(ttk.Frame):
             except Exception:
                 cur_dur = 0.5
 
+        # ----------------- Through Edit / Heal Cut -----------------
+        can_heal, heal_reason = self.nle.can_heal_cut(cut_idx) if hasattr(self.nle, "can_heal_cut") else (False, "")
+        if can_heal:
+            menu.add_command(
+                label="🔗 " + ("لحام القطع" if ar else "Heal Cut"),
+                command=lambda: self.heal_cut_seam(cut_idx),
+                font=("Segoe UI", 9, "bold"),
+            )
+            menu.add_separator()
+        else:
+            menu.add_command(
+                label="🔗 " + (f"لحام القطع غير متاح ({heal_reason})" if ar else f"Heal Cut Unavailable ({heal_reason})"),
+                state="disabled",
+            )
+            menu.add_separator()
+
         if has_trans:
             info = get_transition_info(t_key)
             name = info.get("label_ar") if ar else info.get("label_en")
             icon = info.get("icon", "✨")
             menu.add_command(
-                label=f"{icon} {name} ({t_dur:.2f}s) - " + (f"القطع #{cut_idx+1}" if ar else f"Cut #{cut_idx+1}"),
+                label=f"{icon} {name} ({t_dur:.2f} ث)",
                 state="disabled",
             )
             menu.add_separator()
             menu.add_command(
-                label="📂 " + ("تغيير نوع الانتقال لهذا القطع..." if ar else "Change Transition for this cut..."),
+                label="📂 " + ("تغيير الانتقال..." if ar else "Change Transition..."),
                 command=lambda: self._open_trans_dialog_for_cut(cut_idx),
             )
             menu.add_command(
-                label="⚡ " + ("ضبط المدة: 0.3s (سريع)" if ar else "Set Duration: 0.3s (Fast)"),
+                label="⚡ " + ("المدة: 0.3 ثانية" if ar else "Duration: 0.3s"),
                 command=lambda: self.assign_transition_to_cut(cut_idx, t_key, 0.30),
             )
             menu.add_command(
-                label="🎬 " + ("ضبط المدة: 0.5s (متوازن)" if ar else "Set Duration: 0.5s (Standard)"),
+                label="🎬 " + ("المدة: 0.5 ثانية" if ar else "Duration: 0.5s"),
                 command=lambda: self.assign_transition_to_cut(cut_idx, t_key, 0.50),
             )
             menu.add_command(
-                label="🌊 " + ("ضبط المدة: 1.0s (سينمائي)" if ar else "Set Duration: 1.0s (Cinematic)"),
+                label="🌊 " + ("المدة: 1.0 ثانية" if ar else "Duration: 1.0s"),
                 command=lambda: self.assign_transition_to_cut(cut_idx, t_key, 1.00),
             )
             menu.add_separator()
             menu.add_command(
-                label="❌ " + ("إزالة الانتقال من هذا القطع فقط (قطع مباشر)" if ar else "Remove Transition from this cut"),
+                label="❌ " + ("إزالة الانتقال" if ar else "Remove Transition"),
                 command=lambda: self.remove_transition_from_cut(cut_idx),
             )
             menu.add_command(
-                label="🌐 " + ("تطبيق هذا الانتقال على جميع تقطيعات الفيديو" if ar else "Apply this transition to ALL cuts"),
+                label="🌐 " + ("تطبيق على كافة الفواصل" if ar else "Apply to All Cuts"),
                 command=lambda: self._apply_trans_to_all_cuts(t_key, t_dur),
             )
         else:
@@ -1890,16 +2001,16 @@ class DaVinciTimelinePanel(ttk.Frame):
             c_name = cur_info.get("label_ar") if ar else cur_info.get("label_en")
             c_icon = cur_info.get("icon", "✨")
             menu.add_command(
-                label="🎬 " + (f"القطع #{cut_idx+1}" if ar else f"Cut #{cut_idx+1}"),
+                label="🎬 " + (f"فاصل #{cut_idx+1}" if ar else f"Cut #{cut_idx+1}"),
                 state="disabled",
             )
             menu.add_separator()
             menu.add_command(
-                label=f"✨ " + (f"وضع الانتقال الحالي ({c_icon} {c_name}) هنا" if ar else f"Place Selected Transition ({c_name}) Here"),
+                label=f"✨ " + (f"وضع الانتقال الحالي ({c_name})" if ar else f"Place Current ({c_name})"),
                 command=lambda: self.assign_transition_to_cut(cut_idx, cur_k, cur_dur),
             )
             menu.add_command(
-                label="📂 " + ("اختيار انتقال من المكتبة (46+ حركة)..." if ar else "Choose from Transitions Library..."),
+                label="📂 " + ("مكتبة الانتقالات..." if ar else "Transitions Library..."),
                 command=lambda: self._open_trans_dialog_for_cut(cut_idx),
             )
 
@@ -2483,11 +2594,22 @@ class DaVinciTimelinePanel(ttk.Frame):
                             font=("Consolas", 6, "bold"),
                         )
                     else:
-                        # Subtle seam marker that invites adding transition
-                        c.create_polygon(
-                            [cut_x - 4, v1_y0 + 2, cut_x + 4, v1_y0 + 2, cut_x, v1_y0 + 8],
-                            fill="#6e7681", outline=""
-                        )
+                        can_h = False
+                        if hasattr(self.nle, "can_heal_cut"):
+                            can_h, _ = self.nle.can_heal_cut(cut_idx)
+                        if can_h:
+                            # Through Edit stitch notch (indicates cut can be healed seamlessly)
+                            c.create_rectangle(
+                                cut_x - 3, v1_y0 + 1, cut_x + 3, v1_y0 + 8,
+                                fill="#238636", outline="#3fb950", width=1
+                            )
+                            c.create_line(cut_x, v1_y0 + 8, cut_x, a1_y1, fill="#3fb950", width=1, dash=(3, 3))
+                        else:
+                            # Subtle seam marker that invites adding transition
+                            c.create_polygon(
+                                [cut_x - 4, v1_y0 + 2, cut_x + 4, v1_y0 + 2, cut_x, v1_y0 + 8],
+                                fill="#6e7681", outline=""
+                            )
 
         # 5. Magnetic Snap Guide Line
         self._snap_guide_line_id = c.create_line(0, self.RULER_H, 0, cur_y, fill="#00e5ff", width=2, dash=(5, 3), state="hidden")
@@ -2810,13 +2932,13 @@ class DaVinciTimelinePanel(ttk.Frame):
                 self.on_add_element("text", self.playhead_sec)
             elif ttype == "media" or tkey == "V2":
                 ar = self._is_ar()
-                m = tk.Menu(self, tearoff=0)
+                m = self._create_dark_menu()
                 m.add_command(
-                    label="⭐ " + ("إضافة أيقونة أو شارة عند المؤشر" if ar else "Add Pro Icon / Badge at Playhead"),
+                    label="⭐ " + ("إضافة أيقونة" if ar else "Add Icon"),
                     command=lambda: self.on_add_element("icon", self.playhead_sec),
                 )
                 m.add_command(
-                    label="🖼️ " + ("إضافة صورة خارجية عند المؤشر" if ar else "Add Custom Image at Playhead"),
+                    label="🖼️ " + ("إضافة صورة" if ar else "Add Image"),
                     command=lambda: self.on_add_element("image", self.playhead_sec),
                 )
                 try:
@@ -2973,45 +3095,64 @@ class DaVinciTimelinePanel(ttk.Frame):
             self.redraw()
             return
 
-        # 4c. Check Animation Handle & Block click for selection and drag resize
-        for a_type, tkey, idx, ax0, ax1, y0, y1, s_sec, e_sec in self._anim_hit_boxes:
-            if y0 <= my <= y1:
-                if a_type == "anim_in" and (ax0 - 2 <= mx <= ax1 + 6):
-                    self._drag_action = "resize_anim_in"
-                    self._drag_target = (tkey, idx)
-                    self._drag_start_x = mx
-                    self._drag_moved = False
-                    t_list = self.nle.get_track_list(tkey)
-                    if 0 <= idx < len(t_list):
-                        it = t_list[idx]
-                        self._drag_anim_orig_dur = float(it.get("anim_dur_in", it.get("anim_dur", 0.5)) or 0.5)
-                        self.selected_ref = ("anim_in", tkey, idx)
-                        self.selected_items = {self.selected_ref}
-                        self._sync_selection_refs()
-                        self.on_select(self.selected_ref)
-                        self.redraw()
-                    return
-                elif a_type == "anim_out" and (ax0 - 6 <= mx <= ax1 + 2):
-                    self._drag_action = "resize_anim_out"
-                    self._drag_target = (tkey, idx)
-                    self._drag_start_x = mx
-                    self._drag_moved = False
-                    t_list = self.nle.get_track_list(tkey)
-                    if 0 <= idx < len(t_list):
-                        it = t_list[idx]
-                        self._drag_anim_orig_dur = float(it.get("anim_dur_out", it.get("anim_dur", 0.5)) or 0.5)
-                        self.selected_ref = ("anim_out", tkey, idx)
-                        self.selected_items = {self.selected_ref}
-                        self._sync_selection_refs()
-                        self.on_select(self.selected_ref)
-                        self.redraw()
-                    return
-
-        # 5. Select Mode -> Hit test clips & overlays
+        # 5. Select Mode -> Hit test clips & overlays first
         hit_ref, part = self._hit_test(mx, my)
+        is_mod = bool(event.state & 0x0001 or event.state & 0x0004)
+
+        # 4c. Check Animation Handle & Block click with user priority rules:
+        # Rule 1: If multi-selection is active and click hits a selected item -> multi-selection has priority!
+        # Rule 2: If clicking near overlay trim edges (part in "left", "right") -> overlay trimming has priority!
+        # Rule 3: If an animation is already selected -> dragging it resizes the animation.
+        # Rule 4: If text/overlay is selected -> clicking on body moves text; only clicking on the bead handle selects/resizes animation.
+        # Rule 5: If unselected -> clicking bead handle selects animation; clicking edges/body selects/modifies text.
+        if not is_mod and hit_ref and hit_ref[0] not in ("clip", "V1_clip", "A1_clip"):
+            tkey, idx = hit_ref
+            is_item_sel = ((tkey, idx) in self.selected_items) or (self.selected_ref == (tkey, idx))
+            is_multi_sel = len(self.selected_items) > 1 and ((tkey, idx) in self.selected_items)
+
+            # If multi-selection is active on this item, or clicking item trim edges, item has 100% priority!
+            if not is_multi_sel and part not in ("left", "right"):
+                item_anims = [ab for ab in getattr(self, "_anim_hit_boxes", []) if ab[1] == tkey and ab[2] == idx and ab[5] <= my <= ab[6]]
+                for a_type, _tk, _i, ax0, ax1, y0, y1, s_sec, e_sec in item_anims:
+                    is_this_anim_sel = (self.selected_ref == (a_type, tkey, idx)) or ((a_type, tkey, idx) in self.selected_items)
+                    bead_x = ax1 if a_type == "anim_in" else ax0
+                    is_bead_click = abs(mx - bead_x) <= 6
+
+                    # If this animation is already selected, clicking anywhere on its block resizes it
+                    if is_this_anim_sel:
+                        is_in_block = (ax0 - 2 <= mx <= ax1 + 6) if a_type == "anim_in" else (ax0 - 6 <= mx <= ax1 + 2)
+                        if is_in_block:
+                            self._drag_action = "resize_anim_in" if a_type == "anim_in" else "resize_anim_out"
+                            self._drag_target = (tkey, idx)
+                            self._drag_start_x = mx
+                            self._drag_moved = False
+                            t_list = self.nle.get_track_list(tkey)
+                            if 0 <= idx < len(t_list):
+                                it = t_list[idx]
+                                dur_k = "anim_dur_in" if a_type == "anim_in" else "anim_dur_out"
+                                self._drag_anim_orig_dur = float(it.get(dur_k, it.get("anim_dur", 0.5)) or 0.5)
+                            return
+
+                    # If clicking specifically on the bead handle (whether item is selected or not)
+                    elif is_bead_click:
+                        self._drag_action = "resize_anim_in" if a_type == "anim_in" else "resize_anim_out"
+                        self._drag_target = (tkey, idx)
+                        self._drag_start_x = mx
+                        self._drag_moved = False
+                        t_list = self.nle.get_track_list(tkey)
+                        if 0 <= idx < len(t_list):
+                            it = t_list[idx]
+                            dur_k = "anim_dur_in" if a_type == "anim_in" else "anim_dur_out"
+                            self._drag_anim_orig_dur = float(it.get(dur_k, it.get("anim_dur", 0.5)) or 0.5)
+                            self.selected_ref = (a_type, tkey, idx)
+                            self.selected_items = {self.selected_ref}
+                            self._sync_selection_refs()
+                            self.on_select(self.selected_ref)
+                            self.redraw()
+                        return
+
         if hit_ref is not None:
             kind, idx = hit_ref
-            is_mod = bool(event.state & 0x0001 or event.state & 0x0004)
             if is_mod:
                 if hit_ref in self.selected_items:
                     self.selected_items.remove(hit_ref)
@@ -3049,6 +3190,26 @@ class DaVinciTimelinePanel(ttk.Frame):
             has_locked = any(self._is_item_track_locked(it) for it in self.selected_items)
             if has_locked:
                 self._drag_action = "locked"
+            elif part in ("left", "right") and len(self.selected_items) > 1 and (kind, idx) in self.selected_items:
+                # Multi-item trim left or right
+                self._drag_action = "trim_multi_left" if part == "left" else "trim_multi_right"
+                self._drag_multi_trim_origins = {}
+                tot_dur = self.nle.total_duration or 10.0
+                for sel_k, sel_i in self.selected_items:
+                    if sel_k in ("clip", "V1_clip", "A1_clip"):
+                        if 0 <= sel_i < len(self.nle.clips):
+                            cl = self.nle.clips[sel_i]
+                            s0 = float(cl["src_start"])
+                            e0 = float(cl["src_end"])
+                            tl_s = float(cl["tl_start"])
+                            self._drag_multi_trim_origins[(sel_k, sel_i)] = (s0, e0, tl_s)
+                    else:
+                        t_list = self.nle.get_track_list(sel_k)
+                        if 0 <= sel_i < len(t_list):
+                            it = t_list[sel_i]
+                            s0 = 0.0 if it.get("full_duration") else float(it.get("start_sec", 0.0))
+                            e0 = tot_dur if it.get("full_duration") else float(it.get("end_sec", tot_dur))
+                            self._drag_multi_trim_origins[(sel_k, sel_i)] = (s0, e0, s0)
             elif len(self.selected_items) == 1:
                 if kind not in ("clip", "V1_clip", "A1_clip"):
                     it = self.nle.get_track_list(kind)[idx]
@@ -3228,6 +3389,63 @@ class DaVinciTimelinePanel(ttk.Frame):
                             it["full_duration"] = False
                             it["start_sec"] = round(new_s, 2)
                             it["end_sec"] = round(new_s + span, 2)
+            self.nle.recompute_timeline(pack_gaps=False)
+            self.redraw()
+            return
+
+        if self._drag_action in ("trim_multi_left", "trim_multi_right"):
+            if not self._undo_pushed_for_drag:
+                self.nle.push_undo()
+                self._undo_pushed_for_drag = True
+
+            is_left = (self._drag_action == "trim_multi_left")
+            tot_dur = self.nle.total_duration or 10.0
+
+            # Snap against timeline using the dragged reference item
+            snapped_dt = dt_sec
+            if getattr(self, "snap_enabled", True) and self._drag_target:
+                ref_orig = getattr(self, "_drag_multi_trim_origins", {}).get(self._drag_target)
+                if ref_orig:
+                    s0, e0, _ = ref_orig
+                    target_time = (s0 + dt_sec) if is_left else (e0 + dt_sec)
+                    snapped_t, guide = self._snap_time(target_time, self._drag_target)
+                    self._snap_guide_sec = guide
+                    if snapped_t is not None:
+                        snapped_dt = snapped_t - (s0 if is_left else e0)
+                else:
+                    self._snap_guide_sec = None
+            else:
+                self._snap_guide_sec = None
+
+            for (sel_k, sel_i), (s0, e0, tl_s0) in getattr(self, "_drag_multi_trim_origins", {}).items():
+                if sel_k in ("clip", "V1_clip", "A1_clip"):
+                    if 0 <= sel_i < len(self.nle.clips):
+                        cl = self.nle.clips[sel_i]
+                        spd = max(0.25, float(cl.get("speed", 1.0)))
+                        if is_left:
+                            new_s = max(0.0, min(e0 - 0.12, s0 + snapped_dt * spd))
+                            cl["src_start"] = round(new_s, 3)
+                            if not self.nle.ripple_mode:
+                                delta_tl = (new_s - s0) / spd
+                                cl["tl_start"] = round(max(0.0, tl_s0 + delta_tl), 3)
+                        else:
+                            src_max = max(1.0, float(self.nle.source_duration or tot_dur))
+                            new_e = min(src_max, max(s0 + 0.12, e0 + snapped_dt * spd))
+                            cl["src_end"] = round(new_e, 3)
+                else:
+                    t_list = self.nle.get_track_list(sel_k)
+                    if 0 <= sel_i < len(t_list):
+                        it = t_list[sel_i]
+                        it["full_duration"] = False
+                        if is_left:
+                            new_s = max(0.0, min(e0 - 0.15, s0 + snapped_dt))
+                            it["start_sec"] = round(new_s, 2)
+                            it["end_sec"] = round(e0, 2)
+                        else:
+                            new_e = max(s0 + 0.15, e0 + snapped_dt)
+                            it["start_sec"] = round(s0, 2)
+                            it["end_sec"] = round(new_e, 2)
+
             self.nle.recompute_timeline(pack_gaps=False)
             self.redraw()
             return
@@ -3449,7 +3667,7 @@ class DaVinciTimelinePanel(ttk.Frame):
             else:
                 self.redraw()
             return
-        elif act == "move_multi":
+        elif act in ("move_multi", "trim_multi_left", "trim_multi_right"):
             self.nle.recompute_timeline(pack_gaps=False)
             self.on_modified()
             self._sync_selection_refs()
@@ -3625,61 +3843,101 @@ class DaVinciTimelinePanel(ttk.Frame):
         if cut_hit is not None:
             self.canvas.configure(cursor="hand2")
             cut_idx, _kx, has_trans, t_key, t_dur = cut_hit
+            can_heal, heal_reason = self.nle.can_heal_cut(cut_idx) if hasattr(self.nle, "can_heal_cut") else (False, "")
             if has_trans:
                 t_info = get_transition_info(t_key)
                 t_lbl = t_info.get("label_ar") if ar else t_info.get("label_en")
-                txt_ar = f"✨ انتقال سينمائي ({t_lbl} - {t_dur:.2f}s) على القطع #{cut_idx+1}\n💡 انقر بزر الفأرة الأيمن لتغيير الانتقال أو إزالته"
-                txt_en = f"✨ Transition ({t_lbl} - {t_dur:.2f}s) on Cut #{cut_idx+1}\n💡 Right-click to edit or remove"
+                txt_ar = f"✨ انتقال سينمائي ({t_lbl} - {t_dur:.2f}s) على القطع #{cut_idx+1}\n💡 انقر بزر الفأرة الأيمن لتغيير الانتقال أو إزالته أو لحام القطع"
+                txt_en = f"✨ Transition ({t_lbl} - {t_dur:.2f}s) on Cut #{cut_idx+1}\n💡 Right-click to edit, remove or heal cut"
+            elif can_heal:
+                txt_ar = f"🔗 فاصل قطع متطابق قابل للحام (Through Edit) #{cut_idx+1}\n💡 انقر بزر الفأرة الأيمن للحام ودمج المقطعين كما لو لم يُقطعا"
+                txt_en = f"🔗 Identical Cut Seam #{cut_idx+1} (Healable / Through Edit)\n💡 Right-click to heal cut back into single original clip"
             else:
-                txt_ar = f"✂️ فاصل قطع بين المقاطع #{cut_idx+1}\n💡 انقر بزر الفأرة الأيمن لإضافة انتقال أو اسحب انتقالاً إليه"
-                txt_en = f"✂️ Cut seam between clips #{cut_idx+1}\n💡 Right-click to add transition or drag one here"
+                txt_ar = f"✂️ فاصل قطع بين المقاطع #{cut_idx+1} ({heal_reason})\n💡 انقر بزر الفأرة الأيمن لإضافة انتقال سينمائي"
+                txt_en = f"✂️ Cut seam between clips #{cut_idx+1} ({heal_reason})\n💡 Right-click to add transition"
             if tip:
                 tip.show(txt_ar, txt_en, event.x_root, event.y_root)
             return
 
-        # 5b. Check Animation Transition Handles (Entrance & Exit)
-        for a_type, tkey, idx, ax0, ax1, y0, y1, s_sec, e_sec in self._anim_hit_boxes:
-            if y0 <= my <= y1:
-                if a_type == "anim_in" and (abs(mx - ax1) <= 7 or ax0 <= mx <= ax1):
+        # 5b. Smart Hit Testing with user priority rules
+        hit_ref, part = self._hit_test(mx, my)
+
+        # Priority Rule 1: Item Edge Trimming (Single or Multi-selection)
+        if hit_ref and part in ("left", "right"):
+            self.canvas.configure(cursor="sb_h_double_arrow")
+            if tip:
+                if len(self.selected_items) > 1 and hit_ref in self.selected_items:
+                    side_ar = "بداية" if part == "left" else "نهاية"
+                    side_en = "Start" if part == "left" else "End"
+                    txt_ar = f"↔️ تقليم وتغيير {side_ar} العناصر المحددة ({len(self.selected_items)} عناصر)\n💡 اضغط واسحب لتطويل أو تقصير كافة العناصر المحددة معاً"
+                    txt_en = f"↔️ Trim {side_en} of Selected Items ({len(self.selected_items)} items)\n💡 Drag to lengthen or shorten all selected items together"
+                else:
+                    kind, _ = hit_ref
+                    is_clip = kind in ("clip", "V1_clip", "A1_clip")
+                    if part == "left":
+                        txt_ar = "↔️ تقليم بداية المقطع (Trim In)\n💡 اضغط واسحب لتغيير بداية المقطع" if is_clip else "↔️ تقليم وتغيير بداية العنصر (Trim In)\n💡 اضغط واسحب لتطويل أو تقصير بداية العنصر"
+                        txt_en = "↔️ Trim Clip Start (Trim In)\n💡 Drag to trim in-point" if is_clip else "↔️ Trim Item Start (Trim In)\n💡 Drag to lengthen or shorten start"
+                    else:
+                        txt_ar = "↔️ تقليم نهاية المقطع (Trim Out)\n💡 اضغط واسحب لتغيير نهاية المقطع" if is_clip else "↔️ تقليم وتغيير نهاية العنصر (Trim Out)\n💡 اضغط واسحب لتطويل أو تقصير نهاية العنصر"
+                        txt_en = "↔️ Trim Clip End (Trim Out)\n💡 Drag to trim out-point" if is_clip else "↔️ Trim Item End (Trim Out)\n💡 Drag to lengthen or shorten end"
+                tip.show(txt_ar, txt_en, event.x_root, event.y_root)
+            return
+
+        # Priority Rule 2: Multi-selection Body Move
+        if len(self.selected_items) > 1 and hit_ref in self.selected_items:
+            self.canvas.configure(cursor="arrow")
+            if tip:
+                txt_ar = f"🎯 تم تحديد {len(self.selected_items)} عناصر معاً\n💡 اضغط واسحب لتحريك جميع العناصر المحددة معاً في التايم لاين"
+                txt_en = f"🎯 {len(self.selected_items)} items selected\n💡 Drag to move all selected items together"
+                tip.show(txt_ar, txt_en, event.x_root, event.y_root)
+            return
+
+        # Priority Rule 3: Animation Handles & Selected Animation
+        if hit_ref and hit_ref[0] not in ("clip", "V1_clip", "A1_clip"):
+            tkey, idx = hit_ref
+            item_anims = [ab for ab in getattr(self, "_anim_hit_boxes", []) if ab[1] == tkey and ab[2] == idx and ab[5] <= my <= ab[6]]
+            for a_type, _tk, _i, ax0, ax1, _y0, _y1, s_sec, e_sec in item_anims:
+                is_this_anim_sel = (self.selected_ref == (a_type, tkey, idx)) or ((a_type, tkey, idx) in self.selected_items)
+                bead_x = ax1 if a_type == "anim_in" else ax0
+                is_bead = abs(mx - bead_x) <= 6
+
+                # If this animation is explicitly selected, hovering anywhere in its block shows resize cursor
+                if is_this_anim_sel:
+                    is_in_area = (ax0 - 2 <= mx <= ax1 + 6) if a_type == "anim_in" else (ax0 - 6 <= mx <= ax1 + 2)
+                    if is_in_area:
+                        self.canvas.configure(cursor="sb_h_double_arrow")
+                        t_list = self.nle.get_track_list(tkey)
+                        if 0 <= idx < len(t_list):
+                            it = t_list[idx]
+                            side_lbl = "الدخول" if a_type == "anim_in" else "الخروج"
+                            dur_k = "anim_dur_in" if a_type == "anim_in" else "anim_dur_out"
+                            cur_dur = float(it.get(dur_k, it.get("anim_dur", 0.5)) or 0.5)
+                            p_name = it.get(a_type, "none")
+                            txt_ar = f"↔️ تعديل مدة حركة {side_lbl} ({cur_dur:.2f}s) [محدد] [{p_name}]\n💡 اضغط واسحب لتطويل أو تقصير مدة الحركة"
+                            txt_en = f"↔️ Resize {a_type} ({cur_dur:.2f}s) [Selected] [{p_name}]\n💡 Drag to lengthen or shorten transition"
+                            if tip:
+                                tip.show(txt_ar, txt_en, event.x_root, event.y_root)
+                        return
+
+                # If mouse is on bead handle specifically
+                if is_bead:
                     self.canvas.configure(cursor="sb_h_double_arrow")
                     t_list = self.nle.get_track_list(tkey)
                     if 0 <= idx < len(t_list):
                         it = t_list[idx]
-                        cur_dur = float(it.get("anim_dur_in", it.get("anim_dur", 0.5)) or 0.5)
-                        p_name = it.get("anim_in", "none")
-                        txt_ar = f"↔️ تعديل مدة حركة الدخول ({cur_dur:.2f}s) [{p_name}]\n💡 اضغط واسحب لتطويل أو تقصير مدة حركة الدخول"
-                        txt_en = f"↔️ Resize Entrance Animation ({cur_dur:.2f}s) [{p_name}]\n💡 Click & drag to lengthen or shorten transition"
-                        if tip:
-                            tip.show(txt_ar, txt_en, event.x_root, event.y_root)
-                    return
-                elif a_type == "anim_out" and (abs(mx - ax0) <= 7 or ax0 <= mx <= ax1):
-                    self.canvas.configure(cursor="sb_h_double_arrow")
-                    t_list = self.nle.get_track_list(tkey)
-                    if 0 <= idx < len(t_list):
-                        it = t_list[idx]
-                        cur_dur = float(it.get("anim_dur_out", it.get("anim_dur", 0.5)) or 0.5)
-                        p_name = it.get("anim_out", "none")
-                        txt_ar = f"↔️ تعديل مدة حركة الخروج ({cur_dur:.2f}s) [{p_name}]\n💡 اضغط واسحب لتطويل أو تقصير مدة حركة الخروج"
-                        txt_en = f"↔️ Resize Exit Animation ({cur_dur:.2f}s) [{p_name}]\n💡 Click & drag to lengthen or shorten transition"
+                        side_lbl = "الدخول" if a_type == "anim_in" else "الخروج"
+                        dur_k = "anim_dur_in" if a_type == "anim_in" else "anim_dur_out"
+                        cur_dur = float(it.get(dur_k, it.get("anim_dur", 0.5)) or 0.5)
+                        p_name = it.get(a_type, "none")
+                        txt_ar = f"↔️ مقبض حركة {side_lbl} ({cur_dur:.2f}s) [{p_name}]\n💡 اضغط واسحب لتعديل مدة الحركة، أو انقر لتحديد الحركة"
+                        txt_en = f"↔️ {a_type} Handle ({cur_dur:.2f}s) [{p_name}]\n💡 Drag to resize transition, or click to select"
                         if tip:
                             tip.show(txt_ar, txt_en, event.x_root, event.y_root)
                     return
 
-        # 6. Check Clips and Overlay Items
-        hit_ref, part = self._hit_test(mx, my)
+        # 6. Check Clips and Overlay Items (Body)
         if hit_ref:
             kind, idx = hit_ref
-            if part in ("left", "right"):
-                self.canvas.configure(cursor="sb_h_double_arrow")
-                if part == "left":
-                    txt_ar = "↔️ تقليم بداية المقطع (Trim In)\n💡 اضغط واسحب لتغيير بداية المقطع"
-                    txt_en = "↔️ Trim Clip Start (Trim In)\n💡 Drag to trim in-point"
-                else:
-                    txt_ar = "↔️ تقليم نهاية المقطع (Trim Out)\n💡 اضغط واسحب لتغيير نهاية المقطع"
-                    txt_en = "↔️ Trim Clip End (Trim Out)\n💡 Drag to trim out-point"
-                if tip:
-                    tip.show(txt_ar, txt_en, event.x_root, event.y_root)
-                return
 
             self.canvas.configure(cursor="arrow")
             if kind in ("clip", "V1_clip", "A1_clip"):
@@ -3760,37 +4018,37 @@ class DaVinciTimelinePanel(ttk.Frame):
             tkey = self._y_to_track(my)
             if not tkey or tkey == "RULER":
                 return
-            menu = tk.Menu(self, tearoff=0)
+            menu = self._create_dark_menu()
             menu.add_command(
-                label="➕ " + ("إضافة عنصر في هذه الطبقة" if ar else "Add Item to This Track"),
+                label="➕ " + ("إضافة عنصر" if ar else "Add Item"),
                 command=lambda: self._handle_header_click(event, tkey),
             )
             en = self.nle.track_enabled.get(tkey, True)
             menu.add_command(
-                label=("🚫 إخفاء هذه الطبقة" if en else "👁️ إظهار هذه الطبقة") if ar else ("🚫 Hide Track" if en else "👁️ Show Track"),
+                label=("🚫 إخفاء المسار" if en else "👁️ إظهار المسار") if ar else ("🚫 Hide Track" if en else "👁️ Show Track"),
                 command=lambda: self._toggle_track_visibility(tkey),
             )
             menu.add_separator()
             menu.add_command(
-                label="⬆️ " + ("تحريك الطبقة لأعلى" if ar else "Move Track Up"),
+                label="⬆️ " + ("تحريك لأعلى" if ar else "Move Track Up"),
                 command=lambda: self.move_track_up(tkey),
             )
             menu.add_command(
-                label="⬇️ " + ("تحريك الطبقة لأسفل" if ar else "Move Track Down"),
+                label="⬇️ " + ("تحريك لأسفل" if ar else "Move Track Down"),
                 command=lambda: self.move_track_down(tkey),
             )
             menu.add_command(
-                label="🔄 " + ("إعادة الترتيب الافتراضي للمسارات" if ar else "Reset Default Track Order"),
+                label="🔄 " + ("إعادة الترتيب الافتراضي" if ar else "Reset Track Order"),
                 command=self.reset_default_track_order,
             )
             if tkey not in ("V1", "A1"):
                 menu.add_separator()
                 menu.add_command(
-                    label="🗑️ " + ("حذف هذه الطبقة" if ar else "Delete This Track"),
+                    label="🗑️ " + ("حذف المسار" if ar else "Delete Track"),
                     command=lambda: self.delete_track(tkey),
                 )
             menu.add_separator()
-            compact_lbl = ("تكبير ارتفاع الطبقات" if self.is_compact_tracks else "تصغير ارتفاع الطبقات (الوضع المضغوط)") if ar else ("Expand Track Heights" if self.is_compact_tracks else "Compact Track Heights")
+            compact_lbl = ("الوضع القياسي" if self.is_compact_tracks else "الوضع المضغوط") if ar else ("Standard Heights" if self.is_compact_tracks else "Compact Heights")
             menu.add_command(
                 label="📐 " + compact_lbl,
                 command=self.toggle_compact_tracks,
@@ -3806,12 +4064,30 @@ class DaVinciTimelinePanel(ttk.Frame):
             self._show_cut_transition_menu(event, cut_idx, has_cut_trans, t_key, t_dur)
             return
         click_sec = self._x_to_sec(mx)
+        hit_ref, part = self._hit_test(mx, my)
         anim_hit = None
-        if getattr(self, "_anim_hit_boxes", None):
-            for side, atkey, aidx, hx0, hx1, hy0, hy1, _as, _ae in self._anim_hit_boxes:
-                if hy0 <= my <= hy1 and (hx0 - 2) <= mx <= (hx1 + 2):
-                    anim_hit = (side, atkey, aidx)
+
+        is_multi_sel = len(self.selected_items) > 1 and (hit_ref in self.selected_items)
+        if not is_multi_sel and hit_ref and hit_ref[0] not in ("clip", "V1_clip", "A1_clip"):
+            tkey, idx = hit_ref
+            is_item_sel = ((tkey, idx) in self.selected_items) or (self.selected_ref == (tkey, idx))
+            item_anims = [ab for ab in getattr(self, "_anim_hit_boxes", []) if ab[1] == tkey and ab[2] == idx and ab[5] <= my <= ab[6]]
+            for a_type, _tk, _i, ax0, ax1, _y0, _y1, _as, _ae in item_anims:
+                is_this_anim_sel = (self.selected_ref == (a_type, tkey, idx)) or ((a_type, tkey, idx) in self.selected_items)
+                bead_x = ax1 if a_type == "anim_in" else ax0
+                is_bead = abs(mx - bead_x) <= 6
+
+                # If animation is already selected and right-clicked within its block
+                if is_this_anim_sel:
+                    is_in_area = (ax0 - 2 <= mx <= ax1 + 6) if a_type == "anim_in" else (ax0 - 6 <= mx <= ax1 + 2)
+                    if is_in_area:
+                        anim_hit = (a_type, tkey, idx)
+                        break
+                elif is_bead:
+                    # Right-clicked specifically on the bead handle
+                    anim_hit = (a_type, tkey, idx)
                     break
+
         if anim_hit:
             if anim_hit not in self.selected_items:
                 self.selected_ref = anim_hit
@@ -3821,7 +4097,6 @@ class DaVinciTimelinePanel(ttk.Frame):
             else:
                 self.selected_ref = anim_hit
         else:
-            hit_ref, _ = self._hit_test(mx, my)
             if hit_ref:
                 if hit_ref not in self.selected_items:
                     self.selected_ref = hit_ref
@@ -3832,7 +4107,7 @@ class DaVinciTimelinePanel(ttk.Frame):
                     self.selected_ref = hit_ref
 
         ar = self._is_ar()
-        menu = tk.Menu(self, tearoff=0)
+        menu = self._create_dark_menu()
 
         # Check for overlay elements in current selection
         app = self._get_app()
@@ -3854,63 +4129,63 @@ class DaVinciTimelinePanel(ttk.Frame):
         if clicked_gap is not None:
             gs, ge = clicked_gap
             menu.add_command(
-                label="🧲 " + (f"إغلاق هذه الفجوة ({ge - gs:.1f}s)" if ar else f"Close This Gap ({ge - gs:.1f}s)"),
+                label="🧲 " + (f"إغلاق الفجوة ({ge - gs:.1f} ث)" if ar else f"Close Gap ({ge - gs:.1f}s)"),
                 command=lambda: self._close_single_gap(gs, ge),
             )
             menu.add_command(
-                label="🧲 " + ("ضم جميع الفجوات في الشريط" if ar else "Close All Timeline Gaps"),
+                label="🧲 " + ("ضم كافة الفجوات" if ar else "Close All Gaps"),
                 command=self.close_all_gaps_action,
             )
             menu.add_separator()
 
         menu.add_command(
-            label="✂️ " + ("قص وتقسيم العنصر/المقطع هنا" if ar else "Split Clip / Overlay Here"),
+            label="✂️ " + ("قص وتقسيم هنا" if ar else "Split Here"),
             command=lambda: self._split_at_exact(click_sec, hit_ref),
         )
         menu.add_command(
-            label="🎯 " + ("زوم مكبر دقيق حول هذه النقطة" if ar else "Deep Precision Zoom Here"),
+            label="🎯 " + ("تكبير موضعي" if ar else "Zoom Here"),
             command=lambda: self._zoom_deep_at(click_sec),
         )
         if getattr(self, "_clipboard_items", None):
             menu.add_command(
-                label="📌 " + ("لصق عند المؤشر (Ctrl+V)" if ar else "Paste at Playhead (Ctrl+V)"),
+                label="📌 " + ("لصق (Ctrl+V)" if ar else "Paste (Ctrl+V)"),
                 command=self.paste_at_playhead,
             )
         if self.selected_ref or getattr(self, "selected_items", None):
             menu.add_command(
-                label="📄 " + ("نسخ المحدد (Ctrl+C)" if ar else "Copy Selected (Ctrl+C)"),
+                label="📄 " + ("نسخ (Ctrl+C)" if ar else "Copy (Ctrl+C)"),
                 command=self.copy_selected,
             )
             menu.add_command(
-                label="📋 " + ("تكرار المحدد" if ar else "Duplicate Selected"),
+                label="📋 " + ("تكرار" if ar else "Duplicate"),
                 command=self.duplicate_selected,
             )
             if sel_overlays:
                 menu.add_command(
-                    label="⭐ " + (f"حفظ العناصر المحددة كقالب جديد ({len(sel_overlays)})..." if ar else f"Save Selected as Template ({len(sel_overlays)})..."),
+                    label="⭐ " + (f"حفظ كقالب ({len(sel_overlays)})..." if ar else f"Save as Template ({len(sel_overlays)})..."),
                     command=lambda: app.open_overlay_templates_dialog(selected_refs=sel_overlays) if (app and hasattr(app, "open_overlay_templates_dialog")) else None,
                 )
             if self.selected_ref and self.selected_ref[0] in ("clip", "V1_clip", "A1_clip"):
                 c_idx = self.selected_ref[1]
                 if 0 <= c_idx < len(self.nle.clips):
                     menu.add_command(
-                        label="✏️ " + (f"إعادة تسمية هذا المقطع (#{c_idx+1})..." if ar else f"Rename Clip #{c_idx+1}..."),
+                        label="✏️ " + (f"إعادة التسمية (#{c_idx+1})..." if ar else f"Rename Clip #{c_idx+1}..."),
                         command=lambda ci=c_idx: self._rename_clip_dialog(ci),
                     )
                     menu.add_separator()
                     is_linked = getattr(self, "linked_selection", True)
                     menu.add_command(
-                        label="⛓️ " + ("فصل مسار الفيديو عن الصوت" if ar else "Unlink Video & Audio") if is_linked else "🔗 " + ("ربط مسار الفيديو بالصوت" if ar else "Link Video & Audio"),
+                        label="⛓️ " + ("فصل الصوت عن الفيديو" if ar else "Unlink Audio") if is_linked else "🔗 " + ("ربط الصوت بالفيديو" if ar else "Link Audio"),
                         command=self.toggle_linked_selection,
                     )
                     is_m = self.nle.clips[c_idx].get("muted", False)
-                    m_lbl = ("🔊 تشغيل صوت هذا المقطع" if is_m else "🔇 كتم صوت هذا المقطع") if ar else ("🔊 Unmute Clip" if is_m else "🔇 Mute Clip")
+                    m_lbl = ("🔊 تشغيل الصوت" if is_m else "🔇 كتم الصوت") if ar else ("🔊 Unmute Clip" if is_m else "🔇 Mute Clip")
                     menu.add_command(label=m_lbl, command=lambda: self._toggle_clip_mute(c_idx))
 
                     has_a_offset = bool(self.nle.clips[c_idx].get("audio_tl_start") is not None)
                     if has_a_offset:
                         menu.add_command(
-                            label="🎯 " + ("إعادة محاذاة الصوت مع الفيديو تلقائياً" if ar else "Re-align Audio with Video"),
+                            label="🎯 " + ("إعادة محاذاة الصوت" if ar else "Re-align Audio"),
                             command=lambda ci=c_idx: self._realign_clip_audio(ci),
                         )
 
@@ -3919,39 +4194,55 @@ class DaVinciTimelinePanel(ttk.Frame):
                     if len(sel_indices) > 1 and c_idx in sel_indices:
                         if sel_indices == list(range(sel_indices[0], sel_indices[-1] + 1)):
                             menu.add_command(
-                                label="⚡ " + (f"دمج ولحام المقاطع المحددة ({len(sel_indices)} مقاطع)" if ar else f"Merge Selected ({len(sel_indices)} Clips)"),
+                                label="⚡ " + (f"دمج ولحام المقاطع ({len(sel_indices)})" if ar else f"Merge Selected ({len(sel_indices)})"),
                                 command=lambda: self._join_clips_action(sel_indices),
                             )
 
-                    # Neighbor merge commands
+                    # Neighbor merge / heal commands
                     if c_idx < len(self.nle.clips) - 1:
-                        menu.add_command(
-                            label="⚡ " + ("دمج ولحام مع المقطع التالي" if ar else "Merge with Next Clip"),
-                            command=lambda ci=c_idx: self._join_clips_action([ci, ci + 1]),
-                        )
+                        can_heal_next, _ = self.nle.can_heal_cut(c_idx) if hasattr(self.nle, "can_heal_cut") else (False, "")
+                        if can_heal_next:
+                            menu.add_command(
+                                label="🔗 " + ("لحام القطع مع التالي" if ar else "Heal Cut with Next"),
+                                command=lambda ci=c_idx: self.heal_cut_seam(ci),
+                                font=("Segoe UI", 9, "bold"),
+                            )
+                        else:
+                            menu.add_command(
+                                label="⚡ " + ("دمج مع المقطع التالي" if ar else "Merge with Next"),
+                                command=lambda ci=c_idx: self._join_clips_action([ci, ci + 1]),
+                            )
                     if c_idx > 0:
-                        menu.add_command(
-                            label="⚡ " + ("دمج ولحام مع المقطع السابق" if ar else "Merge with Previous Clip"),
-                            command=lambda ci=c_idx: self._join_clips_action([ci - 1, ci]),
-                        )
+                        can_heal_prev, _ = self.nle.can_heal_cut(c_idx - 1) if hasattr(self.nle, "can_heal_cut") else (False, "")
+                        if can_heal_prev:
+                            menu.add_command(
+                                label="🔗 " + ("لحام القطع مع السابق" if ar else "Heal Cut with Previous"),
+                                command=lambda ci=c_idx: self.heal_cut_seam(ci - 1),
+                                font=("Segoe UI", 9, "bold"),
+                            )
+                        else:
+                            menu.add_command(
+                                label="⚡ " + ("دمج مع المقطع السابق" if ar else "Merge with Previous"),
+                                command=lambda ci=c_idx: self._join_clips_action([ci - 1, ci]),
+                            )
                     if self.nle.clips[c_idx].get("sub_clips"):
                         menu.add_command(
-                            label="⚡ " + ("فك دمج هذا المقطع (استعادة المقاطع منفصلة)" if ar else "Unmerge Compound Clip"),
+                            label="⚡ " + ("فك دمج المقطع" if ar else "Unmerge Clip"),
                             command=lambda ci=c_idx: self._unmerge_clip_action(ci),
                         )
 
                     menu.add_command(
-                        label="✨ " + ("تعديل حركة الانتقال (Transitions)..." if ar else "Edit Video Transition..."),
+                        label="✨ " + ("تعديل حركة الانتقال..." if ar else "Edit Transition..."),
                         command=lambda ci=c_idx: self._open_transition_editor(ci),
                     )
                     if self.on_export_clip:
                         menu.add_command(
-                            label="🚀 " + ("تصدير هذا المقطع المحدد..." if ar else "Export This Selected Clip..."),
+                            label="🚀 " + ("تصدير المقطع المحدد..." if ar else "Export Selected Clip..."),
                             command=lambda ci=c_idx: self.on_export_clip(ci),
                         )
                     if getattr(self, "on_export_all_clips", None) and hasattr(self, "nle") and len(self.nle.clips) > 1:
                         menu.add_command(
-                            label="📂 " + (f"تصدير جميع المقاطع كلٌ في ملف مستقل ({len(self.nle.clips)} مقاطع)..." if ar else f"Export All Clips Separately ({len(self.nle.clips)} clips)..."),
+                            label="📂 " + (f"تصدير كافة المقاطع ({len(self.nle.clips)})..." if ar else f"Export All Clips ({len(self.nle.clips)})..."),
                             command=self.on_export_all_clips,
                         )
             elif self.selected_ref and len(self.selected_ref) == 3 and self.selected_ref[0] in ("anim_in", "anim_out"):
@@ -3964,38 +4255,38 @@ class DaVinciTimelinePanel(ttk.Frame):
                     menu.add_separator()
 
                     # 1. Preset change submenu
-                    sub_menu = tk.Menu(menu, tearoff=0)
+                    sub_menu = self._create_dark_menu(menu)
                     presets_list = [
-                        ("tilt_slide_up", "📐 انزلاق مائل لأعلى (مثل العينة)" if ar else "📐 Tilted Slide Up"),
+                        ("tilt_slide_up", "📐 انزلاق مائل لأعلى" if ar else "📐 Tilted Slide Up"),
                         ("tilt_slide_down", "📐 انزلاق مائل لأسفل" if ar else "📐 Tilted Slide Down"),
                         ("slide_up", "⬆ انزلاق لأعلى" if ar else "⬆ Slide Up"),
                         ("slide_down", "⬇ انزلاق لأسفل" if ar else "⬇ Slide Down"),
                         ("slide_left", "⬅ انزلاق يسار" if ar else "⬅ Slide Left"),
                         ("slide_right", "➡ انزلاق يمين" if ar else "➡ Slide Right"),
                         ("float_in", "🎈 طفو ناعم" if ar else "🎈 Float In"),
-                        ("fade", "💫 تلاشي Fade" if ar else "💫 Fade"),
-                        ("bounce", "🏀 قفز مطاطي Bounce" if ar else "🏀 Elastic Bounce"),
-                        ("pop", "💥 وثب سريع Pop" if ar else "💥 Pop / Snap"),
-                        ("zoom_in", "🔍 تكبير Zoom In" if ar else "🔍 Zoom In"),
-                        ("zoom_out", "🔎 هبوط من كبير" if ar else "🔎 Zoom In Large"),
+                        ("fade", "💫 تلاشي" if ar else "💫 Fade"),
+                        ("bounce", "🏀 قفز مطاطي" if ar else "🏀 Elastic Bounce"),
+                        ("pop", "💥 وثب سريع" if ar else "💥 Pop / Snap"),
+                        ("zoom_in", "🔍 تكبير" if ar else "🔍 Zoom In"),
+                        ("zoom_out", "🔎 هبوط تكبير" if ar else "🔎 Zoom In Large"),
                         ("dramatic_zoom", "🎬 زوم سينمائي" if ar else "🎬 Dramatic Zoom"),
-                        ("spin_in", "🌪 دوران Spin 360°" if ar else "🌪 Spin In"),
-                        ("drop_in", "🪂 سقوط جاذبية" if ar else "🪂 Gravity Drop"),
-                        ("flash", "⚡ وميض فلاش" if ar else "⚡ Flash"),
-                        ("glitch", "📺 اهتزاز جليتش" if ar else "📺 Glitch Shake"),
+                        ("spin_in", "🌪 دوران 360°" if ar else "🌪 Spin In"),
+                        ("drop_in", "🪂 سقوط" if ar else "🪂 Gravity Drop"),
+                        ("flash", "⚡ وميض" if ar else "⚡ Flash"),
+                        ("glitch", "📺 اهتزاز" if ar else "📺 Glitch Shake"),
                         ("none", "🚫 بدون حركة" if ar else "🚫 None"),
                     ] if is_in else [
-                        ("slide_down", "⬇ انزلاق لأسفل (مثل العينة)" if ar else "⬇ Slide Down"),
+                        ("slide_down", "⬇ انزلاق لأسفل" if ar else "⬇ Slide Down"),
                         ("slide_up", "⬆ انزلاق لأعلى" if ar else "⬆ Slide Up"),
                         ("slide_left", "⬅ انزلاق يسار" if ar else "⬅ Slide Left"),
                         ("slide_right", "➡ انزلاق يمين" if ar else "➡ Slide Right"),
                         ("tilt_slide_down", "📐 خروج مائل لأسفل" if ar else "📐 Tilted Slide Down"),
-                        ("fade", "💫 تلاشي Fade" if ar else "💫 Fade"),
-                        ("shrink", "🤏 انكماش Shrink" if ar else "🤏 Shrink Out"),
+                        ("fade", "💫 تلاشي" if ar else "💫 Fade"),
+                        ("shrink", "🤏 انكماش" if ar else "🤏 Shrink Out"),
                         ("zoom_out", "🔍 زوم واختفاء" if ar else "🔍 Zoom Out"),
-                        ("spin_out", "🌪 دوران Spin 360°" if ar else "🌪 Spin Out"),
-                        ("drop_out", "🪂 سقوط لأسفل" if ar else "🪂 Gravity Drop"),
-                        ("flash", "⚡ وميض فلاش" if ar else "⚡ Flash Out"),
+                        ("spin_out", "🌪 دوران 360°" if ar else "🌪 Spin Out"),
+                        ("drop_out", "🪂 سقوط" if ar else "🪂 Gravity Drop"),
+                        ("flash", "⚡ وميض" if ar else "⚡ Flash Out"),
                         ("none", "🚫 بدون حركة" if ar else "🚫 None"),
                     ]
 
@@ -4034,7 +4325,7 @@ class DaVinciTimelinePanel(ttk.Frame):
                             app.play_playback()
                             self.after(int(max(800, (dur + 0.6) * 1000)), lambda: getattr(app, "pause_playback", lambda: None)())
 
-                    menu.add_command(label="▶ " + ("معاينة هذه الحركة فوراً" if ar else "Preview Animation Now"), command=_anim_preview_now)
+                    menu.add_command(label="▶ " + ("معاينة الحركة" if ar else "Preview Animation"), command=_anim_preview_now)
 
                     # 3. Delete this animation
                     def _del_anim_right_click():
@@ -4053,15 +4344,15 @@ class DaVinciTimelinePanel(ttk.Frame):
                             if hasattr(app, "_render_player_studio_canvas"):
                                 app._render_player_studio_canvas()
                         self.redraw()
-                        self.show_hud_toast(f"🗑️ تم حذف {side_lbl} بنجاح" if ar else f"🗑️ Removed {side_lbl} successfully")
+                        self.show_hud_toast(f"🗑️ تم حذف {side_lbl}" if ar else f"🗑️ Removed {side_lbl}")
 
                     menu.add_separator()
                     menu.add_command(
-                        label="🗑️ " + (f"إزالة {side_lbl} (حذف التأثير فقط)" if ar else f"Delete {side_lbl} Only"),
+                        label="🗑️ " + (f"إزالة {side_lbl}" if ar else f"Delete {side_lbl}"),
                         command=_del_anim_right_click,
                     )
                     menu.add_command(
-                        label="⬅ " + ("تحديد العنصر بالكامل" if ar else "Select Whole Overlay"),
+                        label="⬅ " + ("تحديد العنصر" if ar else "Select Item"),
                         command=lambda: (setattr(self, "selected_ref", (tkey, o_idx)), setattr(self, "selected_items", {(tkey, o_idx)}), self.on_select((tkey, o_idx)), self.redraw()),
                     )
             elif self.selected_ref and (self.selected_ref[0] in ("V2", "V3", "V4") or str(self.selected_ref[0]).startswith("TXT") or str(self.selected_ref[0]).startswith("LOG")):
@@ -4073,25 +4364,25 @@ class DaVinciTimelinePanel(ttk.Frame):
                     menu.add_separator()
 
                     # 1. In-Animation Submenu
-                    menu_in = tk.Menu(menu, tearoff=0)
+                    menu_in = self._create_dark_menu(menu)
                     in_presets = [
-                        ("tilt_slide_up", "📐 انزلاق مائل لأعلى (مثل العينة)" if ar else "📐 Tilted Slide Up"),
+                        ("tilt_slide_up", "📐 انزلاق مائل لأعلى" if ar else "📐 Tilted Slide Up"),
                         ("tilt_slide_down", "📐 انزلاق مائل لأسفل" if ar else "📐 Tilted Slide Down"),
                         ("slide_up", "⬆ انزلاق لأعلى" if ar else "⬆ Slide Up"),
                         ("slide_down", "⬇ انزلاق لأسفل" if ar else "⬇ Slide Down"),
                         ("slide_left", "⬅ انزلاق يسار" if ar else "⬅ Slide Left"),
                         ("slide_right", "➡ انزلاق يمين" if ar else "➡ Slide Right"),
                         ("float_in", "🎈 طفو ناعم" if ar else "🎈 Float In"),
-                        ("fade", "💫 تلاشي Fade" if ar else "💫 Fade"),
-                        ("bounce", "🏀 قفز مطاطي Bounce" if ar else "🏀 Elastic Bounce"),
-                        ("pop", "💥 وثب سريع Pop" if ar else "💥 Pop / Snap"),
-                        ("zoom_in", "🔍 تكبير من الصفر" if ar else "🔍 Zoom In"),
-                        ("zoom_out", "🔎 هبوط من كبير" if ar else "🔎 Zoom In Large"),
+                        ("fade", "💫 تلاشي" if ar else "💫 Fade"),
+                        ("bounce", "🏀 قفز مطاطي" if ar else "🏀 Elastic Bounce"),
+                        ("pop", "💥 وثب سريع" if ar else "💥 Pop / Snap"),
+                        ("zoom_in", "🔍 تكبير" if ar else "🔍 Zoom In"),
+                        ("zoom_out", "🔎 هبوط تكبير" if ar else "🔎 Zoom In Large"),
                         ("dramatic_zoom", "🎬 زوم سينمائي" if ar else "🎬 Dramatic Zoom"),
-                        ("spin_in", "🌪 دوران Spin 360°" if ar else "🌪 Spin In"),
-                        ("drop_in", "🪂 سقوط جاذبية" if ar else "🪂 Gravity Drop"),
-                        ("flash", "⚡ وميض فلاش" if ar else "⚡ Flash"),
-                        ("glitch", "📺 اهتزاز جليتش" if ar else "📺 Glitch Shake"),
+                        ("spin_in", "🌪 دوران 360°" if ar else "🌪 Spin In"),
+                        ("drop_in", "🪂 سقوط" if ar else "🪂 Gravity Drop"),
+                        ("flash", "⚡ وميض" if ar else "⚡ Flash"),
+                        ("glitch", "📺 اهتزاز" if ar else "📺 Glitch Shake"),
                         ("none", "🚫 بدون حركة دخول" if ar else "🚫 None"),
                     ]
 
@@ -4114,22 +4405,22 @@ class DaVinciTimelinePanel(ttk.Frame):
                     for pk, pl in in_presets:
                         chk = "✓ " if cur_in == pk else "   "
                         menu_in.add_command(label=f"{chk}{pl}", command=lambda k=pk: _set_tl_in(k))
-                    menu.add_cascade(label="✨ " + ("تأثير حركة الدخول (In-Animation)" if ar else "Entrance Animation"), menu=menu_in)
+                    menu.add_cascade(label="✨ " + ("حركة الدخول" if ar else "Entrance Animation"), menu=menu_in)
 
                     # 2. Out-Animation Submenu
-                    menu_out = tk.Menu(menu, tearoff=0)
+                    menu_out = self._create_dark_menu(menu)
                     out_presets = [
-                        ("slide_down", "⬇ انزلاق لأسفل (مثل العينة)" if ar else "⬇ Slide Down"),
+                        ("slide_down", "⬇ انزلاق لأسفل" if ar else "⬇ Slide Down"),
                         ("slide_up", "⬆ انزلاق لأعلى" if ar else "⬆ Slide Up"),
                         ("slide_left", "⬅ انزلاق يسار" if ar else "⬅ Slide Left"),
                         ("slide_right", "➡ انزلاق يمين" if ar else "➡ Slide Right"),
                         ("tilt_slide_down", "📐 خروج مائل لأسفل" if ar else "📐 Tilted Slide Down"),
-                        ("fade", "💫 تلاشي Fade" if ar else "💫 Fade"),
-                        ("shrink", "🤏 انكماش Shrink" if ar else "🤏 Shrink Out"),
+                        ("fade", "💫 تلاشي" if ar else "💫 Fade"),
+                        ("shrink", "🤏 انكماش" if ar else "🤏 Shrink Out"),
                         ("zoom_out", "🔍 زوم واختفاء" if ar else "🔍 Zoom Out"),
-                        ("spin_out", "🌪 دوران Spin 360°" if ar else "🌪 Spin Out"),
-                        ("drop_out", "🪂 سقوط لأسفل" if ar else "🪂 Gravity Drop"),
-                        ("flash", "⚡ وميض فلاش" if ar else "⚡ Flash Out"),
+                        ("spin_out", "🌪 دوران 360°" if ar else "🌪 Spin Out"),
+                        ("drop_out", "🪂 سقوط" if ar else "🪂 Gravity Drop"),
+                        ("flash", "⚡ وميض" if ar else "⚡ Flash Out"),
                         ("none", "🚫 بدون حركة خروج" if ar else "🚫 None"),
                     ]
 
@@ -4152,7 +4443,7 @@ class DaVinciTimelinePanel(ttk.Frame):
                     for pk, pl in out_presets:
                         chk = "✓ " if cur_out == pk else "   "
                         menu_out.add_command(label=f"{chk}{pl}", command=lambda k=pk: _set_tl_out(k))
-                    menu.add_cascade(label="✨ " + ("تأثير حركة الخروج (Out-Animation)" if ar else "Exit Animation"), menu=menu_out)
+                    menu.add_cascade(label="✨ " + ("حركة الخروج" if ar else "Exit Animation"), menu=menu_out)
 
                     # 3. Quick Preview
                     def _tl_quick_preview():
@@ -4165,57 +4456,57 @@ class DaVinciTimelinePanel(ttk.Frame):
                             app.play_playback()
                             self.after(1400, lambda: getattr(app, "pause_playback", lambda: None)())
 
-                    menu.add_command(label="▶ " + ("معاينة الحركة فوراً" if ar else "Preview Animation Now"), command=_tl_quick_preview)
+                    menu.add_command(label="▶ " + ("معاينة الحركة" if ar else "Preview Animation"), command=_tl_quick_preview)
             menu.add_command(
-                label="🗑️ " + ("حذف مع ضم التايم لاين (Delete)" if ar else "Ripple Delete (Delete)"),
+                label="🗑️ " + ("حذف وضم (Delete)" if ar else "Ripple Delete (Delete)"),
                 command=lambda: self.delete_selected(ripple=True),
             )
             menu.add_command(
-                label="⌫ " + ("حذف وترك مكان فارغ (Backspace)" if ar else "Lift Delete (Backspace)"),
+                label="⌫ " + ("حذف وتفريغ (Backspace)" if ar else "Lift Delete (Backspace)"),
                 command=lambda: self.delete_selected(ripple=False),
             )
         if self.on_split_silences:
             menu.add_separator()
             menu.add_command(
-                label="⚡ " + ("فصل وحذف السكتات تلقائياً في الشريط" if ar else "Auto-Split & Remove Silences"),
+                label="⚡ " + ("حذف السكتات تلقائياً" if ar else "Auto-Remove Silences"),
                 command=lambda: self.on_split_silences(True),
             )
             menu.add_command(
-                label="🔇 " + ("تقسيم السكتات كمقاطع صامتة للمراجعة" if ar else "Split Silences as Muted Clips"),
+                label="🔇 " + ("تقسيم السكتات للمراجعة" if ar else "Split Silences for Review"),
                 command=lambda: self.on_split_silences(False),
             )
         menu.add_separator()
         menu.add_command(
-            label="📝 " + ("إضافة نص هنا (V3)" if ar else "Add Text+ Here (V3)"),
+            label="📝 " + ("إضافة نص" if ar else "Add Text"),
             command=lambda: self.on_add_element("text", click_sec),
         )
         menu.add_command(
-            label="⭐ " + ("إضافة أيقونة أو شارة هنا (V2)" if ar else "Add Pro Icon Here (V2)"),
+            label="⭐ " + ("إضافة أيقونة" if ar else "Add Icon"),
             command=lambda: self.on_add_element("icon", click_sec),
         )
         menu.add_command(
-            label="🖼️ " + ("إضافة صورة خارجية هنا (V2)" if ar else "Add Image Here (V2)"),
+            label="🖼️ " + ("إضافة صورة" if ar else "Add Image"),
             command=lambda: self.on_add_element("image", click_sec),
         )
         menu.add_command(
-            label="🛡️ " + ("إضافة لوجو هنا (V4)" if ar else "Add Logo Here (V4)"),
+            label="🛡️ " + ("إضافة لوجو" if ar else "Add Logo"),
             command=lambda: self.on_add_element("logo", click_sec),
         )
         menu.add_separator()
 
         # Overlay Templates Submenu
-        tpl_menu = tk.Menu(menu, tearoff=0)
+        tpl_menu = self._create_dark_menu(menu)
         if sel_overlays:
             tpl_menu.add_command(
-                label="⭐ " + (f"حفظ العناصر المحددة كقالب جديد ({len(sel_overlays)})..." if ar else f"Save Selected as Template ({len(sel_overlays)})..."),
+                label="⭐ " + (f"حفظ كقالب ({len(sel_overlays)})..." if ar else f"Save Selected as Template ({len(sel_overlays)})..."),
                 command=lambda: app.open_overlay_templates_dialog(selected_refs=sel_overlays) if (app and hasattr(app, "open_overlay_templates_dialog")) else None,
             )
         tpl_menu.add_command(
-            label="💾 " + ("حفظ جميع عناصر التايم لاين كقالب..." if ar else "Save All Timeline Overlays as Template..."),
+            label="💾 " + ("حفظ كقالب..." if ar else "Save All Overlays as Template..."),
             command=lambda: app.open_overlay_templates_dialog() if (app and hasattr(app, "open_overlay_templates_dialog")) else None,
         )
         tpl_menu.add_command(
-            label="📋 " + ("إدارة وتصفح مكتبة القوالب الجاهزة..." if ar else "Manage & Browse Saved Templates..."),
+            label="📋 " + ("مكتبة القوالب الجاهزة..." if ar else "Manage Saved Templates..."),
             command=lambda: app.open_overlay_templates_dialog() if (app and hasattr(app, "open_overlay_templates_dialog")) else None,
         )
 
@@ -4229,12 +4520,12 @@ class DaVinciTimelinePanel(ttk.Frame):
                 )
 
         menu.add_cascade(
-            label="⭐ " + ("قوالب العناصر الجاهزة (Presets)..." if ar else "Overlay Templates (Presets)..."),
+            label="⭐ " + ("قوالب العناصر الجاهزة..." if ar else "Overlay Templates..."),
             menu=tpl_menu,
         )
         menu.add_separator()
         menu.add_command(
-            label="💡 " + ("دليل الاختصارات والتعليمات الشامل..." if ar else "Shortcuts & Application Guide..."),
+            label="💡 " + ("دليل الاختصارات..." if ar else "Shortcuts Guide..."),
             command=self.open_shortcuts_guide,
         )
         try:
@@ -4277,16 +4568,18 @@ class DaVinciTimelinePanel(ttk.Frame):
             self.show_hud_toast("🎯 تم إعادة محاذاة الصوت مع الفيديو بنجاح" if ar else "🎯 Audio re-aligned with video successfully")
 
     def _rename_clip_dialog(self, c_idx: int):
-        from tkinter import simpledialog
+        from ui_dialogs.modern_prompt_dialog import ask_modern_string
         ar = self._is_ar()
         if 0 <= c_idx < len(self.nle.clips):
             c = self.nle.clips[c_idx]
             cur_name = c.get("name", f"Clip {c_idx+1}")
-            new_name = simpledialog.askstring(
-                "تسمية المقطع" if ar else "Rename Clip",
-                "أدخل اسماً مخصصاً لهذا المقطع:" if ar else "Enter a custom name for this clip:",
-                initialvalue=cur_name,
+            new_name = ask_modern_string(
                 parent=self,
+                title="تسمية المقطع" if ar else "Rename Clip",
+                prompt=f"أدخل اسماً مخصصاً للمقطع #{c_idx+1}:" if ar else f"Enter custom name for clip #{c_idx+1}:",
+                initial_value=cur_name,
+                icon="✏️",
+                is_ar=ar,
             )
             if new_name is not None and new_name.strip():
                 self.nle.push_undo()

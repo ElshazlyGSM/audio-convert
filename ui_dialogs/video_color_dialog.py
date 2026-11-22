@@ -70,7 +70,14 @@ class VideoColorDialog(tk.Toplevel):
 
         # Preview mode: "graded", "split", "original"
         self.preview_mode_var = tk.StringVar(value="split")
-        self.diagnosis_text_var = tk.StringVar(value="")
+        self.active_preset_key = self.current_config.get("preset", "original")
+        init_diag = ""
+        if self.active_preset_key in COLOR_PRESETS and self.active_preset_key != "original":
+            p_lbl = COLOR_PRESETS[self.active_preset_key]["label_ar"] if self.is_ar else COLOR_PRESETS[self.active_preset_key]["label_en"]
+            init_diag = f"🎨 {p_lbl}"
+        elif self.active_preset_key == "custom":
+            init_diag = "✨ " + ("تعديل ألوان مخصص" if self.is_ar else "Custom Color Grading")
+        self.diagnosis_text_var = tk.StringVar(value=init_diag)
 
         # Image state
         self.base_image: Optional[Image.Image] = None
@@ -95,16 +102,8 @@ class VideoColorDialog(tk.Toplevel):
         self._load_source_frame()
 
         # Center on parent
-        self.update_idletasks()
-        pw = parent.winfo_width()
-        ph = parent.winfo_height()
-        px = parent.winfo_x()
-        py = parent.winfo_y()
-        dw = self.winfo_width()
-        dh = self.winfo_height()
-        x = max(20, px + (pw - dw) // 2)
-        y = max(20, py + (ph - dh) // 2)
-        self.geometry(f"+{x}+{y}")
+        from ui_dialogs.modern_prompt_dialog import center_window
+        center_window(self, parent=parent, min_w=840, min_h=680)
 
     def _build_ui(self):
         container = ttk.Frame(self, padding=12)
@@ -470,12 +469,14 @@ class VideoColorDialog(tk.Toplevel):
         if name in self.val_lbls:
             lbl, fmt = self.val_lbls[name]
             lbl.configure(text=fmt(default_val))
+        self.active_preset_key = "custom"
         self._schedule_preview()
 
     def _on_slider_change(self, name: str, var: tk.DoubleVar, formatter):
         val = var.get()
         if name in self.val_lbls:
             self.val_lbls[name][0].configure(text=formatter(val))
+        self.active_preset_key = "custom"
         self._schedule_preview()
 
     def _refresh_all_value_labels(self):
@@ -568,7 +569,8 @@ class VideoColorDialog(tk.Toplevel):
             self.after(25, self._render_preview)
 
     def _get_active_config(self) -> Dict[str, Any]:
-        return {
+        pkey = getattr(self, "active_preset_key", "custom")
+        cfg = {
             "enabled": bool(self.enabled_var.get()),
             "brightness": float(self.brightness_var.get()),
             "contrast": float(self.contrast_var.get()),
@@ -578,7 +580,26 @@ class VideoColorDialog(tk.Toplevel):
             "red": float(self.red_var.get()),
             "green": float(self.green_var.get()),
             "blue": float(self.blue_var.get()),
+            "preset": pkey,
         }
+        # If marked custom or unset, verify if values actually match one of the presets
+        if pkey == "custom":
+            if is_color_neutral(cfg):
+                cfg["preset"] = "original"
+            else:
+                for k, p_data in COLOR_PRESETS.items():
+                    p_cfg = p_data.get("config", {})
+                    if (abs(cfg["brightness"] - float(p_cfg.get("brightness", 0.0))) < 0.005 and
+                        abs(cfg["contrast"] - float(p_cfg.get("contrast", 1.0))) < 0.005 and
+                        abs(cfg["saturation"] - float(p_cfg.get("saturation", 1.0))) < 0.005 and
+                        abs(cfg["gamma"] - float(p_cfg.get("gamma", 1.0))) < 0.005 and
+                        abs(cfg["temperature"] - float(p_cfg.get("temperature", 0.0))) < 0.005 and
+                        abs(cfg["red"] - float(p_cfg.get("red", 0.0))) < 0.005 and
+                        abs(cfg["green"] - float(p_cfg.get("green", 0.0))) < 0.005 and
+                        abs(cfg["blue"] - float(p_cfg.get("blue", 0.0))) < 0.005):
+                        cfg["preset"] = k
+                        break
+        return cfg
 
     def _render_preview(self):
         self.preview_pending = False
@@ -765,12 +786,14 @@ class VideoColorDialog(tk.Toplevel):
         # Display diagnosis badge with bullet points
         diag_list = diag_ar if self.is_ar else diag_en
         summary_txt = " • ".join(diag_list[:3]) if diag_list else (s_ar if self.is_ar else s_en)
+        self.active_preset_key = f"auto_{mode_key}"
         self.diagnosis_text_var.set("✅ " + summary_txt)
 
     def apply_preset(self, preset_key: str):
         if preset_key not in COLOR_PRESETS:
             return
         p_cfg = COLOR_PRESETS[preset_key]["config"]
+        self.active_preset_key = preset_key
         self.enabled_var.set(p_cfg.get("enabled", True))
         self.brightness_var.set(p_cfg.get("brightness", 0.0))
         self.contrast_var.set(p_cfg.get("contrast", 1.0))
@@ -787,6 +810,7 @@ class VideoColorDialog(tk.Toplevel):
         self._schedule_preview()
 
     def reset_all(self):
+        self.active_preset_key = "original"
         self.enabled_var.set(True)
         self.brightness_var.set(0.0)
         self.contrast_var.set(1.0)
@@ -843,6 +867,9 @@ class VideoColorDialog(tk.Toplevel):
 
         if hasattr(self.app, "apply_video_color_adjustments"):
             self.app.apply_video_color_adjustments(cfg)
+
+        if hasattr(self.app, "_sync_studio_color_controls"):
+            self.app._sync_studio_color_controls()
 
         self.destroy()
 

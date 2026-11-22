@@ -5,6 +5,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import convert
+from ui_dialogs.modern_prompt_dialog import modern_showinfo, modern_showwarning, modern_showerror, modern_askyesno
 from .subtitle_style_dialog import SubtitleStyleDialog
 
 
@@ -104,16 +105,8 @@ class CaptionStudioDialog(tk.Toplevel):
         self._refresh_source_info()
         self.protocol("WM_DELETE_WINDOW", self.close_dialog)
 
-        self.update_idletasks()
-        pw = parent.winfo_width()
-        ph = parent.winfo_height()
-        px = parent.winfo_x()
-        py = parent.winfo_y()
-        dw = self.winfo_width()
-        dh = self.winfo_height()
-        x = max(20, px + (pw - dw) // 2)
-        y = max(20, py + (ph - dh) // 2)
-        self.geometry(f"+{x}+{y}")
+        from ui_dialogs.modern_prompt_dialog import center_window
+        center_window(self, parent=parent)
 
     def _build_ui(self):
         container = ttk.Frame(self, padding=16)
@@ -426,7 +419,7 @@ class CaptionStudioDialog(tk.Toplevel):
     def translate_current_text(self):
         target_lang = self._get_translate_code()
         if not target_lang:
-            messagebox.showinfo(self.parent.text("app_title"), self.parent.text("caption_translate_label"))
+            modern_showinfo(self, title=self.parent.text("app_title"), message=self.parent.text("caption_translate_label"))
             return
         if not self.current_result and not self.segments_accumulated:
             return
@@ -479,14 +472,15 @@ class CaptionStudioDialog(tk.Toplevel):
             return
 
         if not convert.whisper_available():
-            messagebox.showerror(
-                self.parent.text("app_title"),
-                "faster-whisper is not installed.\nPlease run: py -3.12 -m pip install faster-whisper",
+            modern_showerror(
+                self,
+                title=self.parent.text("app_title"),
+                message="faster-whisper is not installed.\nPlease run: py -3.12 -m pip install faster-whisper",
             )
             return
 
         if not self.source_path and not self.media_files:
-            messagebox.showwarning(self.parent.text("app_title"), self.parent.text("caption_no_source"))
+            modern_showwarning(self, title=self.parent.text("app_title"), message=self.parent.text("caption_no_source"))
             return
 
         # Save chosen settings
@@ -614,7 +608,7 @@ class CaptionStudioDialog(tk.Toplevel):
         mid = self._get_selected_model_id()
         status = convert.get_whisper_model_status(mid)
         if status["is_downloaded"]:
-            messagebox.showinfo(self.parent.text("app_title"), self.parent.text("caption_model_status_ready"))
+            modern_showinfo(self, title=self.parent.text("app_title"), message=self.parent.text("caption_model_status_ready"))
             return
 
         self.cancel_event.clear()
@@ -669,9 +663,10 @@ class CaptionStudioDialog(tk.Toplevel):
         self.stop_btn.configure(state="disabled")
         self.model_combo.configure(state="readonly")
         self._update_model_status()
-        messagebox.showinfo(
-            self.parent.text("app_title"),
-            self.parent.text("caption_download_complete", model=model_id),
+        modern_showinfo(
+            self,
+            title=self.parent.text("app_title"),
+            message=self.parent.text("caption_download_complete", model=model_id),
         )
 
     def _on_segment(self, percent, seg_text, start, end, duration):
@@ -738,9 +733,11 @@ class CaptionStudioDialog(tk.Toplevel):
                 self.parent._append_log(f"[Auto Caption] Saved SRT: {result['srt_path']}\n")
             if result.get("burned_video"):
                 self.parent._append_log(f"[Auto Caption] Captioned video: {result['burned_video']}\n")
-                messagebox.showinfo(
-                    self.parent.text("app_title"),
-                    self.parent.text("caption_burned_success", filename=Path(result["burned_video"]).name),
+                modern_showinfo(
+                    self,
+                    title=self.parent.text("app_title"),
+                    message=self.parent.text("caption_burned_success", filename=Path(result["burned_video"]).name),
+                    icon="🎉",
                 )
             self.text_widget.see("1.0")
         elif is_batch:
@@ -767,7 +764,7 @@ class CaptionStudioDialog(tk.Toplevel):
         self.model_combo.configure(state="readonly")
         self._update_model_status()
         self._refresh_source_info()
-        messagebox.showerror(self.parent.text("app_title"), self.parent.text("caption_error", error=err_msg))
+        modern_showerror(self, title=self.parent.text("app_title"), message=self.parent.text("caption_error", error=err_msg))
 
     def cancel_transcription(self):
         self.cancel_event.set()
@@ -802,7 +799,7 @@ class CaptionStudioDialog(tk.Toplevel):
         )
         if selected:
             Path(selected).write_text(content, encoding="utf-8")
-            messagebox.showinfo(self.parent.text("app_title"), self.parent.text("caption_saved"))
+            modern_showinfo(self, title=self.parent.text("app_title"), message=self.parent.text("caption_saved"))
 
     def burn_subtitles_now(self):
         target_media = None
@@ -859,7 +856,12 @@ class CaptionStudioDialog(tk.Toplevel):
                 if self.current_result and self.current_result.get("segments"):
                     srt_path.write_text(convert.generate_srt_content(self.current_result["segments"]), encoding="utf-8-sig")
                 else:
-                    messagebox.showwarning(self.parent.text("app_title"), "Please transcribe or import subtitles first.")
+                    is_ar = (getattr(self.parent, "language_var", None) and self.parent.language_var.get() == "العربية")
+                    modern_showwarning(
+                        self,
+                        title=self.parent.text("app_title"),
+                        message="يرجى استخراج أو استيراد ملف ترجمة أولاً." if is_ar else "Please transcribe or import subtitles first.",
+                    )
                     return
 
         self.start_btn.configure(state="disabled")
@@ -933,9 +935,21 @@ class CaptionStudioDialog(tk.Toplevel):
         self.stop_btn.configure(state="disabled")
         self.burn_btn.configure(state="normal")
         self.parent._append_log(f"\n[Auto Caption] Burned subtitles video: {out_vid.name}\n")
-        messagebox.showinfo(
-            self.parent.text("app_title"),
-            self.parent.text("caption_burned_success", filename=out_vid.name),
+
+        # Open folder / reveal output file immediately
+        try:
+            if hasattr(self.parent, "reveal_output"):
+                self.parent.reveal_output(out_vid.parent, out_vid)
+            else:
+                self.open_output_folder()
+        except Exception:
+            pass
+
+        modern_showinfo(
+            self,
+            title=self.parent.text("app_title"),
+            message=self.parent.text("caption_burned_success", filename=out_vid.name),
+            icon="🎉",
         )
 
     def open_output_folder(self):
@@ -947,9 +961,10 @@ class CaptionStudioDialog(tk.Toplevel):
     def import_from_capcut(self):
         drafts = convert.get_capcut_drafts()
         if not drafts:
-            messagebox.showinfo(
-                self.parent.text("app_title"),
-                self.parent.text("caption_no_capcut_drafts"),
+            modern_showinfo(
+                self,
+                title=self.parent.text("app_title"),
+                message=self.parent.text("caption_no_capcut_drafts"),
             )
             return
 
@@ -1028,7 +1043,7 @@ class CaptionStudioDialog(tk.Toplevel):
         out_dir = self.output_dir or Path.home()
         res = convert.extract_subtitles_from_capcut(chosen_draft["path"], output_dir=out_dir)
         if not res["segments"]:
-            messagebox.showwarning(self.parent.text("app_title"), self.parent.text("caption_no_capcut_drafts"))
+            modern_showwarning(self, title=self.parent.text("app_title"), message=self.parent.text("caption_no_capcut_drafts"))
             return
 
         if res.get("video_path") and Path(res["video_path"]).exists():
@@ -1038,14 +1053,24 @@ class CaptionStudioDialog(tk.Toplevel):
 
         self._on_finished(res, is_batch=False)
         self.text_widget.see("1.0")
-        messagebox.showinfo(
-            self.parent.text("app_title"),
-            self.parent.text("caption_capcut_imported", count=len(res["segments"]), project=chosen_draft["name"]),
+        modern_showinfo(
+            self,
+            title=self.parent.text("app_title"),
+            message=self.parent.text("caption_capcut_imported", count=len(res["segments"]), project=chosen_draft["name"]),
         )
 
     def close_dialog(self):
         if self.transcribe_thread and self.transcribe_thread.is_alive():
-            if not messagebox.askyesno(self.parent.text("app_title"), self.parent.text("close_running")):
+            from ui_dialogs.modern_prompt_dialog import modern_askyesno
+            is_ar = (getattr(self.parent, "current_lang", "ar") == "ar" or (getattr(self.parent, "language_var", None) and self.parent.language_var.get() == "العربية"))
+            if not modern_askyesno(
+                self,
+                title=self.parent.text("app_title"),
+                message=self.parent.text("close_running"),
+                confirm_text="إيقاف وإغلاق" if is_ar else "Stop & Close",
+                cancel_text="متابعة العمل" if is_ar else "Keep Running",
+                is_danger=True,
+            ):
                 return
             self.cancel_event.set()
             convert.abort_whisper_download()

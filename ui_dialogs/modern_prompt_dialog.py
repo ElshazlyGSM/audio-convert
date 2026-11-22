@@ -1,0 +1,646 @@
+"""
+Modern Dark-Themed Modal Prompt Dialog for ClipCraft Studio
+Replaces standard tkinter simpledialog.askstring with a DaVinci-styled,
+centered, BiDi-supported (BidiCanvasText) prompt dialog.
+
+Developer: ahmed elshazly
+Email: Elshazly.gsm@gmail.com
+"""
+
+import tkinter as tk
+from typing import Optional
+from ui_modules.bidi_text import BidiCanvasText
+
+
+def center_window(window, parent=None, min_w=None, min_h=None):
+    """
+    Universally centers any Toplevel window on screen or relative to its parent window.
+    Ensures windows never open in screen corners or off-screen.
+    """
+    try:
+        window.update_idletasks()
+        w = 0
+        h = 0
+        geom = window.geometry()
+        if geom and "x" in geom:
+            try:
+                size_part = geom.split("+")[0]
+                wh = size_part.split("x")
+                if len(wh) == 2:
+                    w = int(wh[0])
+                    h = int(wh[1])
+            except Exception:
+                pass
+        if w <= 50:
+            w = window.winfo_reqwidth()
+        if h <= 50:
+            h = window.winfo_reqheight()
+
+        if min_w and w < min_w:
+            w = min_w
+        if min_h and h < min_h:
+            h = min_h
+
+        # Determine target parent bounds
+        top_parent = parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else parent
+        if top_parent and hasattr(top_parent, "winfo_rootx") and hasattr(top_parent, "winfo_width"):
+            try:
+                top_parent.update_idletasks()
+                pw = top_parent.winfo_width()
+                ph = top_parent.winfo_height()
+                px = top_parent.winfo_rootx()
+                py = top_parent.winfo_rooty()
+                if pw > 150 and ph > 150:
+                    x = px + max(0, (pw - w) // 2)
+                    y = py + max(0, (ph - h) // 2)
+                else:
+                    sw = window.winfo_screenwidth()
+                    sh = window.winfo_screenheight()
+                    x = max(0, (sw - w) // 2)
+                    y = max(0, (sh - h) // 2)
+            except Exception:
+                sw = window.winfo_screenwidth()
+                sh = window.winfo_screenheight()
+                x = max(0, (sw - w) // 2)
+                y = max(0, (sh - h) // 2)
+        else:
+            sw = window.winfo_screenwidth()
+            sh = window.winfo_screenheight()
+            x = max(0, (sw - w) // 2)
+            y = max(0, (sh - h) // 2)
+
+        sw = window.winfo_screenwidth()
+        sh = window.winfo_screenheight()
+        x = max(10, min(sw - w - 10, x))
+        y = max(10, min(sh - h - 40, y))
+
+        window.geometry(f"{w}x{h}+{x}+{y}")
+    except Exception:
+        pass
+
+
+class ModernPromptDialog(tk.Toplevel):
+    """
+    A full DaVinci dark-mode modal input prompt with Arabic RTL support (BidiCanvasText).
+    """
+
+    def __init__(
+        self,
+        parent,
+        title: str = "إدخال نص",
+        prompt: str = "أدخل النص:",
+        initial_value: str = "",
+        placeholder: str = "",
+        icon: str = "✏️",
+        is_ar: bool = True,
+        width: int = 540,
+        height: int = 230,
+    ):
+        top_parent = parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else parent
+        super().__init__(top_parent)
+        self.parent = top_parent
+        self.is_ar = is_ar
+        self.result: Optional[str] = None
+
+        self.title(f"{icon} {title}")
+        self.geometry(f"{width}x{height}")
+        self.minsize(440, 200)
+        self.configure(bg="#161920")
+        self.transient(top_parent)
+
+        # Immersive dark mode title bar
+        if hasattr(parent, "_apply_theme_to_toplevel"):
+            parent._apply_theme_to_toplevel(self)
+        elif top_parent and hasattr(top_parent, "_apply_theme_to_toplevel"):
+            top_parent._apply_theme_to_toplevel(self)
+
+        self._build_ui(title, prompt, initial_value, placeholder, icon)
+
+        # Center on parent window
+        center_window(self, parent=top_parent, min_w=width, min_h=height)
+
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+        self.bind("<Escape>", lambda _e: self._on_cancel())
+
+        # Modal grab
+        self.grab_set()
+        self.entry.focus_set()
+        self.wait_window(self)
+
+    def _build_ui(self, title, prompt, initial_value, placeholder, icon):
+        # Header banner
+        hdr = tk.Frame(self, bg="#0d1117", padx=16, pady=10, highlightthickness=1, highlightbackground="#30363d")
+        hdr.pack(fill="x")
+
+        lbl_t = tk.Label(
+            hdr,
+            text=f"{icon}  {title}",
+            font=("Segoe UI", 11, "bold"),
+            bg="#0d1117",
+            fg="#58a6ff",
+        )
+        lbl_t.pack(anchor="e" if self.is_ar else "w")
+
+        # Body container
+        body = tk.Frame(self, bg="#161920", padx=18, pady=12)
+        body.pack(fill="both", expand=True)
+
+        lbl_p = tk.Label(
+            body,
+            text=prompt,
+            font=("Segoe UI", 9),
+            bg="#161920",
+            fg="#c9d1d9",
+        )
+        lbl_p.pack(anchor="e" if self.is_ar else "w", pady=(0, 6))
+
+        # Modern BidiCanvasText (single line)
+        self.entry = BidiCanvasText(
+            body,
+            height=1,
+            single_line=True,
+            placeholder=placeholder or prompt,
+            placeholder_fg="#6e7681",
+            bg="#0d1117",
+            fg="#ffffff",
+            insertbackground="#58a6ff",
+            selectbackground="#1f6feb",
+            selectforeground="#ffffff",
+            relief="solid",
+            bd=1,
+            highlightthickness=1,
+            highlightbackground="#30363d",
+            highlightcolor="#58a6ff",
+            font=("Segoe UI", 10),
+            padx=8,
+            pady=5,
+        )
+        self.entry.pack(fill="x", pady=(0, 10))
+
+        if initial_value:
+            self.entry.set_text(str(initial_value))
+            # Pre-select all text so typing immediately replaces, or arrow navigates cleanly
+            self.entry.sel_anchor = (0, 0)
+            self.entry.cur_line = 0
+            self.entry.cur_col = len(self.entry.lines[0])
+            self.entry._redraw()
+
+        # Handle Enter key in single_line BidiCanvasText
+        self.entry.bind("Return", lambda _e: self._on_confirm())
+        self.bind("<Return>", lambda _e: self._on_confirm())
+
+        # Action Buttons footer
+        btn_bar = tk.Frame(body, bg="#161920")
+        btn_bar.pack(fill="x", side="bottom")
+
+        btn_ok = tk.Button(
+            btn_bar,
+            text="✓ " + ("تأكيد وحفظ" if self.is_ar else "Confirm"),
+            command=self._on_confirm,
+            bg="#238636",
+            fg="#ffffff",
+            activebackground="#2ea043",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=14,
+            pady=4,
+            cursor="hand2",
+        )
+        btn_ok.pack(side="left" if not self.is_ar else "right", padx=(0, 8) if not self.is_ar else (8, 0))
+
+        btn_cancel = tk.Button(
+            btn_bar,
+            text="✕ " + ("إلغاء" if self.is_ar else "Cancel"),
+            command=self._on_cancel,
+            bg="#21262d",
+            fg="#c9d1d9",
+            activebackground="#30363d",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9),
+            relief="flat",
+            padx=12,
+            pady=4,
+            cursor="hand2",
+        )
+        btn_cancel.pack(side="left" if not self.is_ar else "right")
+
+    def _on_confirm(self):
+        val = self.entry.get().strip()
+        self.result = val
+        self.destroy()
+
+    def _on_cancel(self):
+        self.result = None
+        self.destroy()
+
+
+class ModernConfirmDialog(tk.Toplevel):
+    """
+    A full DaVinci dark-mode modal confirmation dialog (replaces messagebox.askyesno).
+    Features immersive dark title bar, professional RTL/BiDi Arabic typography,
+    and distinct Danger/Primary styling with rounded-feel buttons.
+    """
+
+    def __init__(
+        self,
+        parent,
+        title: str = "تأكيد",
+        message: str = "",
+        is_ar: bool = True,
+        confirm_text: Optional[str] = None,
+        cancel_text: Optional[str] = None,
+        is_danger: bool = False,
+        icon: str = "❓",
+        width: int = 490,
+        height: int = 200,
+    ):
+        top_parent = parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else parent
+        super().__init__(top_parent)
+        self.parent = top_parent
+        self.is_ar = is_ar
+        self.result: bool = False
+
+        self.title(f"{icon} {title}")
+        self.geometry(f"{width}x{height}")
+        self.minsize(420, 175)
+        self.configure(bg="#161920")
+        self.transient(top_parent)
+
+        if hasattr(parent, "_apply_theme_to_toplevel"):
+            parent._apply_theme_to_toplevel(self)
+        elif top_parent and hasattr(top_parent, "_apply_theme_to_toplevel"):
+            top_parent._apply_theme_to_toplevel(self)
+
+        self._build_ui(title, message, confirm_text, cancel_text, is_danger, icon)
+        center_window(self, parent=top_parent, min_w=width, min_h=height)
+
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+        self.bind("<Escape>", lambda _e: self._on_cancel())
+        self.bind("<Return>", lambda _e: self._on_confirm())
+
+        self.grab_set()
+        self.wait_window(self)
+
+    def _build_ui(self, title, message, confirm_text, cancel_text, is_danger, icon):
+        hdr_fg = "#f85149" if is_danger else "#58a6ff"
+        hdr = tk.Frame(self, bg="#0d1117", padx=16, pady=9, highlightthickness=1, highlightbackground="#30363d")
+        hdr.pack(fill="x")
+
+        lbl_t = tk.Label(
+            hdr,
+            text=f"{icon}  {title}",
+            font=("Segoe UI", 11, "bold"),
+            bg="#0d1117",
+            fg=hdr_fg,
+        )
+        lbl_t.pack(anchor="e" if self.is_ar else "w")
+
+        body = tk.Frame(self, bg="#161920", padx=20, pady=16)
+        body.pack(fill="both", expand=True)
+
+        lbl_msg = tk.Label(
+            body,
+            text=message,
+            font=("Segoe UI", 10),
+            bg="#161920",
+            fg="#f0f6fc",
+            justify="right" if self.is_ar else "left",
+            wraplength=440,
+        )
+        lbl_msg.pack(anchor="e" if self.is_ar else "w", fill="x", pady=(0, 16))
+
+        btn_bar = tk.Frame(body, bg="#161920")
+        btn_bar.pack(fill="x", side="bottom")
+
+        if confirm_text is None:
+            confirm_text = ("إيقاف وإغلاق" if is_danger else "نعم") if self.is_ar else ("Stop & Exit" if is_danger else "Yes")
+        if cancel_text is None:
+            cancel_text = ("متابعة العمل" if is_danger else "إلغاء") if self.is_ar else ("Keep Running" if is_danger else "Cancel")
+
+        btn_ok = tk.Button(
+            btn_bar,
+            text=f"✓ {confirm_text}",
+            command=self._on_confirm,
+            bg="#dc2626" if is_danger else "#1f6feb",
+            fg="#ffffff",
+            activebackground="#b91c1c" if is_danger else "#388bfd",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=16,
+            pady=5,
+            cursor="hand2",
+        )
+        btn_ok.pack(side="left" if not self.is_ar else "right", padx=(0, 8) if not self.is_ar else (8, 0))
+
+        btn_cancel = tk.Button(
+            btn_bar,
+            text=f"✕ {cancel_text}",
+            command=self._on_cancel,
+            bg="#21262d",
+            fg="#c9d1d9",
+            activebackground="#30363d",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9),
+            relief="flat",
+            padx=14,
+            pady=5,
+            cursor="hand2",
+        )
+        btn_cancel.pack(side="left" if not self.is_ar else "right")
+        btn_cancel.focus_set()
+
+    def _on_confirm(self):
+        self.result = True
+        self.destroy()
+
+    def _on_cancel(self):
+        self.result = False
+        self.destroy()
+
+
+def modern_askyesno(
+    parent,
+    title: str = "تأكيد",
+    message: str = "",
+    is_ar: Optional[bool] = None,
+    confirm_text: Optional[str] = None,
+    cancel_text: Optional[str] = None,
+    is_danger: bool = False,
+    icon: str = "❓",
+) -> bool:
+    """
+    Displays a centered, dark-mode confirmation modal dialog.
+    Returns True if confirmed, False otherwise.
+    """
+    if is_ar is None:
+        if hasattr(parent, "_is_ar"):
+            is_ar = bool(parent._is_ar())
+        elif hasattr(parent, "language_var"):
+            is_ar = (parent.language_var.get() == "العربية")
+        else:
+            is_ar = True
+    dlg = ModernConfirmDialog(
+        parent=parent,
+        title=title,
+        message=message,
+        is_ar=is_ar,
+        confirm_text=confirm_text,
+        cancel_text=cancel_text,
+        is_danger=is_danger,
+        icon=icon,
+    )
+    return bool(dlg.result)
+
+
+def ask_modern_string(parent, title: str, prompt: str, initial_value: str = "", placeholder: str = "", icon: str = "✏️", is_ar: Optional[bool] = None) -> Optional[str]:
+    """
+    Displays a centered, dark-mode, BiDi-supported input prompt modal dialog.
+    Returns the entered string, or None if the user cancelled.
+    """
+    if is_ar is None:
+        if hasattr(parent, "_is_ar"):
+            is_ar = bool(parent._is_ar())
+        elif hasattr(parent, "language_var"):
+            is_ar = (parent.language_var.get() == "العربية")
+        else:
+            is_ar = True
+    dlg = ModernPromptDialog(
+        parent=parent,
+        title=title,
+        prompt=prompt,
+        initial_value=initial_value,
+        placeholder=placeholder,
+        icon=icon,
+        is_ar=is_ar,
+    )
+    return dlg.result
+
+
+class ModernInfoDialog(tk.Toplevel):
+    """
+    A full DaVinci dark-mode information/alert modal dialog (replaces messagebox.showinfo, showwarning, showerror).
+    """
+
+    def __init__(
+        self,
+        parent,
+        title: str = "معلومات",
+        message: str = "",
+        is_ar: bool = True,
+        button_text: Optional[str] = None,
+        icon: str = "ℹ️",
+        mode: str = "info",  # "info", "success", "warning", "error"
+        width: int = 500,
+        height: int = 220,
+    ):
+        top_parent = parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else parent
+        super().__init__(top_parent)
+        self.parent = top_parent
+        self.is_ar = is_ar
+        self.mode = mode
+
+        # Auto-calc height based on message lines
+        line_count = len(str(message).splitlines())
+        if line_count > 4:
+            height = min(420, 220 + (line_count - 4) * 22)
+
+        self.title(f"{icon} {title}")
+        self.geometry(f"{width}x{height}")
+        self.minsize(420, 180)
+        self.configure(bg="#161920")
+        self.transient(top_parent)
+
+        if hasattr(parent, "_apply_theme_to_toplevel"):
+            parent._apply_theme_to_toplevel(self)
+        elif top_parent and hasattr(top_parent, "_apply_theme_to_toplevel"):
+            top_parent._apply_theme_to_toplevel(self)
+
+        self._build_ui(title, message, button_text, icon, mode)
+        center_window(self, parent=top_parent, min_w=width, min_h=height)
+
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", lambda _e: self._on_close())
+        self.bind("<Return>", lambda _e: self._on_close())
+        self.bind("<space>", lambda _e: self._on_close())
+
+        self.grab_set()
+        self.wait_window(self)
+
+    def _build_ui(self, title, message, button_text, icon, mode):
+        if mode == "success":
+            hdr_fg = "#3fb950"
+            btn_bg = "#238636"
+            btn_active = "#2ea043"
+        elif mode == "error":
+            hdr_fg = "#f85149"
+            btn_bg = "#da3633"
+            btn_active = "#f85149"
+        elif mode == "warning":
+            hdr_fg = "#d29922"
+            btn_bg = "#1f6feb"
+            btn_active = "#388bfd"
+        else:
+            hdr_fg = "#58a6ff"
+            btn_bg = "#1f6feb"
+            btn_active = "#388bfd"
+
+        hdr = tk.Frame(self, bg="#0d1117", padx=16, pady=9, highlightthickness=1, highlightbackground="#30363d")
+        hdr.pack(fill="x")
+
+        lbl_t = tk.Label(
+            hdr,
+            text=f"{icon}  {title}",
+            font=("Segoe UI", 11, "bold"),
+            bg="#0d1117",
+            fg=hdr_fg,
+        )
+        lbl_t.pack(anchor="e" if self.is_ar else "w")
+
+        body = tk.Frame(self, bg="#161920", padx=20, pady=16)
+        body.pack(fill="both", expand=True)
+
+        msg_frame = tk.Frame(body, bg="#161920")
+        msg_frame.pack(fill="both", expand=True, pady=(0, 16))
+
+        lines = str(message).splitlines()
+        if len(lines) > 8:
+            txt_box = tk.Text(
+                msg_frame,
+                font=("Segoe UI", 10),
+                bg="#1c2128",
+                fg="#f0f6fc",
+                wrap="word",
+                height=min(12, max(6, len(lines))),
+                relief="flat",
+                padx=8,
+                pady=6,
+            )
+            txt_box.insert("1.0", message)
+            txt_box.configure(state="disabled")
+            txt_box.pack(fill="both", expand=True)
+        else:
+            lbl_msg = tk.Label(
+                msg_frame,
+                text=message,
+                font=("Segoe UI", 10),
+                bg="#161920",
+                fg="#f0f6fc",
+                justify="right" if self.is_ar else "left",
+                wraplength=440,
+            )
+            lbl_msg.pack(anchor="e" if self.is_ar else "w", fill="x")
+
+        btn_bar = tk.Frame(body, bg="#161920")
+        btn_bar.pack(fill="x", side="bottom")
+
+        if button_text is None:
+            button_text = "حسناً" if self.is_ar else "OK"
+
+        btn_ok = tk.Button(
+            btn_bar,
+            text=f"✓ {button_text}",
+            command=self._on_close,
+            bg=btn_bg,
+            fg="#ffffff",
+            activebackground=btn_active,
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=20,
+            pady=5,
+            cursor="hand2",
+        )
+        btn_ok.pack(side="left" if not self.is_ar else "right")
+        btn_ok.focus_set()
+
+    def _on_close(self):
+        self.destroy()
+
+
+def modern_showinfo(
+    parent,
+    title: str = "معلومات",
+    message: str = "",
+    is_ar: Optional[bool] = None,
+    button_text: Optional[str] = None,
+    icon: str = "ℹ️",
+):
+    """
+    Displays a centered, dark-mode info/success dialog.
+    """
+    if is_ar is None:
+        if hasattr(parent, "_is_ar"):
+            is_ar = bool(parent._is_ar())
+        elif hasattr(parent, "language_var"):
+            is_ar = (parent.language_var.get() == "العربية")
+        else:
+            is_ar = True
+    ModernInfoDialog(
+        parent=parent,
+        title=title,
+        message=message,
+        is_ar=is_ar,
+        button_text=button_text,
+        icon=icon,
+        mode="info" if icon not in ("🎉", "✅") else "success",
+    )
+
+
+def modern_showwarning(
+    parent,
+    title: str = "تنبيه",
+    message: str = "",
+    is_ar: Optional[bool] = None,
+    button_text: Optional[str] = None,
+    icon: str = "⚠️",
+):
+    """
+    Displays a centered, dark-mode warning dialog.
+    """
+    if is_ar is None:
+        if hasattr(parent, "_is_ar"):
+            is_ar = bool(parent._is_ar())
+        elif hasattr(parent, "language_var"):
+            is_ar = (parent.language_var.get() == "العربية")
+        else:
+            is_ar = True
+    ModernInfoDialog(
+        parent=parent,
+        title=title,
+        message=message,
+        is_ar=is_ar,
+        button_text=button_text,
+        icon=icon,
+        mode="warning",
+    )
+
+
+def modern_showerror(
+    parent,
+    title: str = "خطأ",
+    message: str = "",
+    is_ar: Optional[bool] = None,
+    button_text: Optional[str] = None,
+    icon: str = "❌",
+):
+    """
+    Displays a centered, dark-mode error alert dialog.
+    """
+    if is_ar is None:
+        if hasattr(parent, "_is_ar"):
+            is_ar = bool(parent._is_ar())
+        elif hasattr(parent, "language_var"):
+            is_ar = (parent.language_var.get() == "العربية")
+        else:
+            is_ar = True
+    ModernInfoDialog(
+        parent=parent,
+        title=title,
+        message=message,
+        is_ar=is_ar,
+        button_text=button_text,
+        icon=icon,
+        mode="error",
+    )

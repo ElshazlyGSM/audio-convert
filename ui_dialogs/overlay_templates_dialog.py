@@ -9,6 +9,8 @@ Email: Elshazly.gsm@gmail.com
 import tkinter as tk
 from tkinter import ttk, messagebox
 from typing import Optional
+from ui_modules.bidi_text import BidiCanvasText
+from ui_dialogs.modern_prompt_dialog import center_window
 
 
 class OverlayTemplatesDialog(tk.Toplevel):
@@ -33,6 +35,7 @@ class OverlayTemplatesDialog(tk.Toplevel):
 
         self._build_ui()
         self._refresh_templates_list()
+        center_window(self, parent=self.app)
 
     def _build_ui(self):
         # ---------------- Header Banner ----------------
@@ -116,39 +119,73 @@ class OverlayTemplatesDialog(tk.Toplevel):
         )
         lbl_cur.pack(anchor="w" if not self.is_ar else "e", pady=(0, 6))
 
-        # Inputs row
-        in_row = tk.Frame(save_card, bg="#161920")
-        in_row.pack(fill="x", pady=2)
-
-        tk.Label(
-            in_row,
-            text="اسم القالب:" if self.is_ar else "Template Name:",
-            bg="#161920",
-            fg="#c9d1d9",
-            font=("Segoe UI", 9),
-        ).pack(side="left" if not self.is_ar else "right", padx=4)
+        # Inputs Row 1: Name entry and Save button
+        row_name = tk.Frame(save_card, bg="#161920")
+        row_name.pack(fill="x", pady=(2, 4))
 
         if has_sel:
             default_name = "قالب العناصر المحددة" if self.is_ar else "Selected Overlays Template"
         else:
             default_name = "قالب القناة الافتراضي" if self.is_ar else "Default Channel Template"
-        self.entry_name = tk.Entry(
-            in_row,
+
+        # Pack the fixed-width Save Button FIRST so it never gets squeezed
+        btn_save = tk.Button(
+            row_name,
+            text="💾 " + ("حفظ القالب الآن" if self.is_ar else "Save Template Now"),
+            command=self._on_save_clicked,
+            bg="#238636",
+            fg="#ffffff",
+            activebackground="#2ea043",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=14,
+            pady=4,
+            cursor="hand2",
+        )
+        btn_save.pack(side="left" if self.is_ar else "right", padx=(4, 0) if self.is_ar else (0, 4))
+
+        # Pack the label on the opposite side
+        tk.Label(
+            row_name,
+            text="اسم القالب:" if self.is_ar else "Template Name:",
+            bg="#161920",
+            fg="#c9d1d9",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="right" if self.is_ar else "left", padx=(0, 6) if self.is_ar else (6, 0))
+
+        # Pack the entry in between with expand=True
+        self.entry_name = BidiCanvasText(
+            row_name,
+            height=1,
+            single_line=True,
+            placeholder="اكتب اسم القالب هنا..." if self.is_ar else "Enter template name here...",
+            placeholder_fg="#6e7681",
             bg="#0d1117",
             fg="#ffffff",
-            insertbackground="#ffffff",
-            font=("Segoe UI", 9),
-            relief="flat",
+            insertbackground="#58a6ff",
+            selectbackground="#1f6feb",
+            selectforeground="#ffffff",
+            relief="solid",
+            bd=1,
             highlightthickness=1,
             highlightbackground="#30363d",
-            width=26,
+            highlightcolor="#58a6ff",
+            font=("Segoe UI", 9),
+            padx=8,
+            pady=4,
         )
-        self.entry_name.insert(0, default_name)
-        self.entry_name.pack(side="left" if not self.is_ar else "right", padx=4)
+        self.entry_name.set_text(default_name)
+        self.entry_name.pack(side="right" if self.is_ar else "left", fill="x", expand=True, padx=4)
+        self.entry_name.bind("Return", lambda _e: self._on_save_clicked())
+
+        # Inputs Row 2: Options (Auto-apply checkbox)
+        row_opts = tk.Frame(save_card, bg="#161920")
+        row_opts.pack(fill="x", pady=(2, 2))
 
         chk_auto = tk.Checkbutton(
-            in_row,
-            text="تطبيق تلقائي لكل فيديو جديد" if self.is_ar else "Auto-apply on new video",
+            row_opts,
+            text="⭐ " + ("تطبيق هذا القالب تلقائياً على أي فيديو جديد يتم فتحه" if self.is_ar else "Auto-apply this template on newly loaded videos"),
             variable=self.auto_var,
             bg="#161920",
             fg="#e3b341",
@@ -158,23 +195,7 @@ class OverlayTemplatesDialog(tk.Toplevel):
             font=("Segoe UI", 8),
             cursor="hand2",
         )
-        chk_auto.pack(side="left" if not self.is_ar else "right", padx=8)
-
-        btn_save = tk.Button(
-            in_row,
-            text="💾 حفظ القالب الآن" if self.is_ar else "💾 Save Template",
-            command=self._on_save_clicked,
-            bg="#238636",
-            fg="#ffffff",
-            activebackground="#2ea043",
-            activeforeground="#ffffff",
-            font=("Segoe UI", 9, "bold"),
-            relief="flat",
-            padx=10,
-            pady=3,
-            cursor="hand2",
-        )
-        btn_save.pack(side="right" if not self.is_ar else "left", padx=4)
+        chk_auto.pack(anchor="e" if self.is_ar else "w", padx=4)
 
         # ---------------- Saved Templates Section ----------------
         list_card = tk.LabelFrame(
@@ -435,6 +456,15 @@ class OverlayTemplatesDialog(tk.Toplevel):
             if self.is_ar else
             f"Are you sure you want to delete template [{t_name}]?"
         )
-        if messagebox.askyesno(self.app.text("app_title"), confirm_msg, parent=self):
+        from ui_dialogs.modern_prompt_dialog import modern_askyesno
+        if modern_askyesno(
+            self,
+            title=self.app.text("app_title"),
+            message=confirm_msg,
+            confirm_text="حذف القالب" if self.is_ar else "Delete Template",
+            cancel_text="إلغاء" if self.is_ar else "Cancel",
+            is_danger=True,
+            icon="🗑️",
+        ):
             self.app.delete_overlay_template(t_name)
             self._refresh_templates_list()

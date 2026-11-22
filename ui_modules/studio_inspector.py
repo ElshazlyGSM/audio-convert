@@ -192,6 +192,43 @@ class StudioInspectorMixin:
             self.col_contrast_spin_var.set(f"{int(round(ct))}")
             self.col_sat_spin_var.set(f"{int(round(st))}")
             self.col_temp_spin_var.set(f"{int(round(tp))}")
+
+            # Sync preset combobox and diagnostic label
+            if hasattr(self, "_studio_color_preset_var") and hasattr(self, "_studio_color_preset_rev"):
+                pkey = cc.get("preset", "original")
+                if pkey not in COLOR_PRESETS and pkey != "custom":
+                    if is_color_neutral(cc):
+                        pkey = "original"
+                    else:
+                        for k, p_data in COLOR_PRESETS.items():
+                            p_cfg = p_data.get("config", {})
+                            if (abs(float(cc.get("brightness", 0.0)) - float(p_cfg.get("brightness", 0.0))) < 0.005 and
+                                abs(float(cc.get("contrast", 1.0)) - float(p_cfg.get("contrast", 1.0))) < 0.005 and
+                                abs(float(cc.get("saturation", 1.0)) - float(p_cfg.get("saturation", 1.0))) < 0.005 and
+                                abs(float(cc.get("gamma", 1.0)) - float(p_cfg.get("gamma", 1.0))) < 0.005 and
+                                abs(float(cc.get("temperature", 0.0)) - float(p_cfg.get("temperature", 0.0))) < 0.005 and
+                                abs(float(cc.get("red", 0.0)) - float(p_cfg.get("red", 0.0))) < 0.005 and
+                                abs(float(cc.get("green", 0.0)) - float(p_cfg.get("green", 0.0))) < 0.005 and
+                                abs(float(cc.get("blue", 0.0)) - float(p_cfg.get("blue", 0.0))) < 0.005):
+                                pkey = k
+                                break
+                        else:
+                            pkey = "custom"
+
+                display_val = self._studio_color_preset_rev.get(pkey)
+                if display_val:
+                    self._studio_color_preset_var.set(display_val)
+
+                if hasattr(self, "lbl_studio_color_diag"):
+                    is_ar = (hasattr(self, "language_var") and self.language_var.get() == "العربية")
+                    if pkey in COLOR_PRESETS and pkey != "original":
+                        lbl_txt = COLOR_PRESETS[pkey]["label_ar"] if is_ar else COLOR_PRESETS[pkey]["label_en"]
+                        self.lbl_studio_color_diag.configure(text=f"🎨 {lbl_txt}")
+                    elif pkey == "custom":
+                        c_txt = "✨ تعديل ألوان مخصص" if is_ar else "✨ Custom Color Grading"
+                        self.lbl_studio_color_diag.configure(text=c_txt)
+                    elif is_color_neutral(cc):
+                        self.lbl_studio_color_diag.configure(text="")
         finally:
             self._updating_col_ui = False
 
@@ -216,12 +253,20 @@ class StudioInspectorMixin:
             for k in ("gamma", "red", "green", "blue"):
                 if k in extra_cfg:
                     cc[k] = round(float(extra_cfg[k]), 3)
+        elif preset_key == "original":
+            cc["gamma"] = 1.0
+            cc["red"] = 0.0
+            cc["green"] = 0.0
+            cc["blue"] = 0.0
         cc["preset"] = preset_key
         non_neutral = not is_color_neutral(cc)
         cc["enabled"] = non_neutral or bool(self.trim_color_var.get())
         if non_neutral:
             self.trim_color_var.set(True)
             cc["enabled"] = True
+        elif preset_key == "original":
+            self.trim_color_var.set(False)
+            cc["enabled"] = False
         self._ready_composed_video = None
         self._save_settings()
         self._refresh_master_export_summary()
@@ -269,6 +314,8 @@ class StudioInspectorMixin:
     def _on_studio_color_preset_selected(self, _e=None):
         disp = self._studio_color_preset_var.get()
         pkey = self._studio_color_preset_map.get(disp, "original")
+        if pkey == "custom":
+            return
         preset_info = COLOR_PRESETS.get(pkey, COLOR_PRESETS.get("original", {}))
         cfg_dict = preset_info.get("config", {})
         if pkey == "original":
@@ -282,8 +329,11 @@ class StudioInspectorMixin:
             float(cfg_dict.get("saturation", 1.0)) * 100.0,
             float(cfg_dict.get("temperature", 0.0)) * 100.0,
             preset_key=pkey,
+            extra_cfg=cfg_dict,
         )
         self._sync_studio_color_controls()
+        if hasattr(self, "_show_studio_canvas") and not getattr(self, "studio_live_preview_mode", False) and not self._is_playing():
+            self._show_studio_canvas()
         self._async_extract_studio_frame(force=True)
 
     def _on_studio_color_slider(self, _v=None):
@@ -305,7 +355,16 @@ class StudioInspectorMixin:
             self.col_temp_spin_var.set(f"{int(round(tp))}")
         finally:
             self._updating_col_ui = False
-        self._apply_studio_color_values(br, ct, st, tp)
+        self._apply_studio_color_values(br, ct, st, tp, preset_key="custom")
+        if hasattr(self, "_studio_color_preset_var") and hasattr(self, "_studio_color_preset_rev"):
+            custom_lbl = self._studio_color_preset_rev.get("custom")
+            if custom_lbl:
+                self._studio_color_preset_var.set(custom_lbl)
+        if hasattr(self, "lbl_studio_color_diag"):
+            is_ar = (hasattr(self, "language_var") and self.language_var.get() == "العربية")
+            self.lbl_studio_color_diag.configure(text="✨ تعديل ألوان مخصص" if is_ar else "✨ Custom Color Grading")
+        if hasattr(self, "_show_studio_canvas") and not getattr(self, "studio_live_preview_mode", False) and not self._is_playing():
+            self._show_studio_canvas()
 
     def _on_studio_color_spin(self, _e=None):
         if getattr(self, "_updating_col_ui", False):
@@ -318,8 +377,10 @@ class StudioInspectorMixin:
         except ValueError:
             self._sync_studio_color_controls()
             return
-        self._apply_studio_color_values(br, ct, st, tp)
+        self._apply_studio_color_values(br, ct, st, tp, preset_key="custom")
         self._sync_studio_color_controls()
+        if hasattr(self, "_show_studio_canvas") and not getattr(self, "studio_live_preview_mode", False) and not self._is_playing():
+            self._show_studio_canvas()
 
     def _reset_studio_color_grading(self):
         self.trim_color_var.set(False)
@@ -330,12 +391,17 @@ class StudioInspectorMixin:
             "saturation": 1.0,
             "temperature": 0.0,
             "gamma": 1.0,
+            "red": 0.0,
+            "green": 0.0,
+            "blue": 0.0,
             "preset": "original",
         }
         self._ready_composed_video = None
         self._sync_studio_color_controls()
-        if hasattr(self, "studio_color_preset_combo") and self.studio_color_preset_combo["values"]:
-            self._studio_color_preset_var.set(self.studio_color_preset_combo["values"][0])
+        if hasattr(self, "_studio_color_preset_var") and hasattr(self, "_studio_color_preset_rev"):
+            orig_lbl = self._studio_color_preset_rev.get("original")
+            if orig_lbl:
+                self._studio_color_preset_var.set(orig_lbl)
         if hasattr(self, "lbl_studio_color_diag"):
             self.lbl_studio_color_diag.configure(text="")
         self._save_settings()

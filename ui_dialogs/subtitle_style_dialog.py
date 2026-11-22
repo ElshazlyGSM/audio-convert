@@ -155,16 +155,8 @@ class SubtitleStyleDialog(tk.Toplevel):
         self._build_ui()
         self.after(50, self._update_preview)
 
-        self.update_idletasks()
-        pw = parent.winfo_width()
-        ph = parent.winfo_height()
-        px = parent.winfo_x()
-        py = parent.winfo_y()
-        dw = self.winfo_width()
-        dh = self.winfo_height()
-        x = max(20, px + (pw - dw) // 2)
-        y = max(20, py + (ph - dh) // 2)
-        self.geometry(f"+{x}+{y}")
+        from ui_dialogs.modern_prompt_dialog import center_window
+        center_window(self, parent=parent, min_w=680, min_h=640)
 
     def _build_ui(self):
         container = ttk.Frame(self, padding=16)

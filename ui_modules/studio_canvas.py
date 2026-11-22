@@ -548,9 +548,9 @@ class StudioCanvasMixin:
                                     round(float(color_cfg.get("saturation", 1.0)), 3) if color_on else 1.0,
                                     round(float(color_cfg.get("temperature", 0.0)), 3) if color_on else 0.0,
                                     round(float(color_cfg.get("gamma", 1.0)), 3) if color_on else 1.0,
-                                    round(float(color_cfg.get("red", 1.0)), 3) if color_on else 1.0,
-                                    round(float(color_cfg.get("green", 1.0)), 3) if color_on else 1.0,
-                                    round(float(color_cfg.get("blue", 1.0)), 3) if color_on else 1.0,
+                                    round(float(color_cfg.get("red", 0.0)), 3) if color_on else 0.0,
+                                    round(float(color_cfg.get("green", 0.0)), 3) if color_on else 0.0,
+                                    round(float(color_cfg.get("blue", 0.0)), 3) if color_on else 0.0,
                                 )
                                 self._ready_composed_video = (comp_key, comp_im)
                         except Exception:
@@ -1253,9 +1253,9 @@ class StudioCanvasMixin:
                     round(float(color_cfg.get("saturation", 1.0)), 3) if color_on else 1.0,
                     round(float(color_cfg.get("temperature", 0.0)), 3) if color_on else 0.0,
                     round(float(color_cfg.get("gamma", 1.0)), 3) if color_on else 1.0,
-                    round(float(color_cfg.get("red", 1.0)), 3) if color_on else 1.0,
-                    round(float(color_cfg.get("green", 1.0)), 3) if color_on else 1.0,
-                    round(float(color_cfg.get("blue", 1.0)), 3) if color_on else 1.0,
+                    round(float(color_cfg.get("red", 0.0)), 3) if color_on else 0.0,
+                    round(float(color_cfg.get("green", 0.0)), 3) if color_on else 0.0,
+                    round(float(color_cfg.get("blue", 0.0)), 3) if color_on else 0.0,
                 )
                 comp_item = getattr(self, "_ready_composed_video", None)
                 if comp_item is not None:
