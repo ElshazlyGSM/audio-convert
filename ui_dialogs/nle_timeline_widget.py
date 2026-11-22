@@ -361,6 +361,7 @@ class DaVinciTimelinePanel(ttk.Frame):
         self.btn_add_img = self._mk_bar_btn(bar, lambda: self.on_add_element("image", self.playhead_sec), bg="#22354c", fg="#79c0ff")
         self.btn_add_lgo = self._mk_bar_btn(bar, lambda: self.on_add_element("logo", self.playhead_sec), bg="#1d3b3a", fg="#56d364")
         self.btn_add_aud = self._mk_bar_btn(bar, lambda: self.add_audio_file_dialog(self.playhead_sec), bg="#134e5e", fg="#7ee787")
+        self.btn_add_tpl = self._mk_bar_btn(bar, self._show_template_popup, bg="#2e2640", fg="#f0883e")
 
         self.lbl_hud_toast = tk.Label(bar, text="", bg="#161920", fg="#58a6ff", font=("Segoe UI", 8, "bold"))
         self.lbl_hud_toast.pack(side="left", padx=8)
@@ -423,6 +424,7 @@ class DaVinciTimelinePanel(ttk.Frame):
         add_tooltip(self.btn_add_img, "إضافة صورة خارجية عند المؤشر", "Add Image at Playhead")
         add_tooltip(self.btn_add_lgo, "إضافة أو تغيير اللوجو للتايم لاين", "Add Logo at Playhead")
         add_tooltip(self.btn_add_aud, "إضافة ملف صوت جديد إلى مسار A2", "Add Audio File to Track A2")
+        add_tooltip(self.btn_add_tpl, "قوالب العناصر الجاهزة (حفظ وتطبيق الشعار والنصوص بضغطة واحدة)", "Overlay Templates (Save & Apply in One Click)")
         add_tooltip(self.btn_zoom_fit, "ملاءمة كامل التايم لاين لعرضه بالكامل داخل الشاشة", "Fit Entire Timeline to View")
         add_tooltip(self.btn_zoom_cut, "تكبير زوم فائق على موضع المؤشر للتدقيق", "Fine Zoom to Playhead / Cut")
 
@@ -647,6 +649,8 @@ class DaVinciTimelinePanel(ttk.Frame):
         self.btn_add_lgo.configure(text="+ لوجو" if ar else "+ Logo")
         if hasattr(self, "btn_add_aud"):
             self.btn_add_aud.configure(text="+ 🎵 صوت" if ar else "+ 🎵 Audio")
+        if hasattr(self, "btn_add_tpl"):
+            self.btn_add_tpl.configure(text="⭐ قوالب" if ar else "⭐ Presets")
         self.btn_zoom_cut.configure(text="🎯 زوم دقيق" if ar else "🎯 Fine Zoom")
         self.btn_zoom_fit.configure(text="احتواء" if ar else "Fit")
         self.redraw()
@@ -683,6 +687,63 @@ class DaVinciTimelinePanel(ttk.Frame):
         self.redraw()
         nm = Path(chosen).name
         self.show_hud_toast(f"🎵 تم إضافة الصوت '{nm}' بنجاح" if ar else f"🎵 Audio '{nm}' added successfully")
+
+    def set_hud_toast(self, text: str):
+        self.show_hud_toast(text)
+
+    def _show_template_popup(self):
+        """Shows a quick popup menu for applying saved templates or opens the management dialog."""
+        app = getattr(self, "app", None)
+        if not app:
+            return
+        templates = app.get_saved_overlay_templates() if hasattr(app, "get_saved_overlay_templates") else {}
+        ar = self._is_ar()
+
+        menu = tk.Menu(self, tearoff=0, bg="#161920", fg="#c9d1d9", activebackground="#1f6feb", activeforeground="#ffffff")
+
+        if templates:
+            menu.add_command(
+                label="⚡ تطبيق قالب محفوظ على الفيديو:" if ar else "⚡ Apply Saved Template:",
+                state="disabled",
+            )
+            for t_name in list(templates.keys())[:8]:
+                menu.add_command(
+                    label=f"  ⚡ {t_name}",
+                    command=lambda n=t_name: app.apply_overlay_template(n, replace_existing=True, notify=True),
+                )
+            menu.add_separator()
+
+        menu.add_command(
+            label="💾 حفظ عناصر التايم لاين كقالب جديد..." if ar else "💾 Save Current Overlays as Template...",
+            command=self._quick_save_template_prompt,
+        )
+        menu.add_command(
+            label="⭐ إدارة وتخصيص القوالب..." if ar else "⭐ Manage Overlay Templates...",
+            command=lambda: app.open_overlay_templates_dialog() if hasattr(app, "open_overlay_templates_dialog") else None,
+        )
+
+        try:
+            x = self.btn_add_tpl.winfo_rootx()
+            y = self.btn_add_tpl.winfo_rooty() + self.btn_add_tpl.winfo_height()
+            menu.tk_popup(x, y)
+        except Exception:
+            app.open_overlay_templates_dialog()
+
+    def _quick_save_template_prompt(self):
+        app = getattr(self, "app", None)
+        if not app:
+            return
+        from tkinter import simpledialog
+        ar = self._is_ar()
+        prompt = "أدخل اسماً لحفظ عناصر التايم لاين الحالية كقالب:" if ar else "Enter name to save current timeline overlays:"
+        name = simpledialog.askstring(app.text("app_title"), prompt, parent=self)
+        if name and name.strip():
+            ok, msg = app.save_overlay_template(name.strip())
+            if ok:
+                self.show_hud_toast(f"💾 تم حفظ قالب [{name.strip()}]")
+            else:
+                from tkinter import messagebox
+                messagebox.showwarning(app.text("app_title"), msg, parent=self)
 
     def _show_add_track_menu(self):
         ar = self._is_ar()
@@ -3752,20 +3813,37 @@ class DaVinciTimelinePanel(ttk.Frame):
                     anim_hit = (side, atkey, aidx)
                     break
         if anim_hit:
-            self.selected_ref = anim_hit
-            self.selected_items = {anim_hit}
-            self.on_select(anim_hit)
-            self.redraw()
+            if anim_hit not in self.selected_items:
+                self.selected_ref = anim_hit
+                self.selected_items = {anim_hit}
+                self.on_select(anim_hit)
+                self.redraw()
+            else:
+                self.selected_ref = anim_hit
         else:
             hit_ref, _ = self._hit_test(mx, my)
             if hit_ref:
-                self.selected_ref = hit_ref
-                self.selected_items = {hit_ref}
-                self.on_select(hit_ref)
-                self.redraw()
+                if hit_ref not in self.selected_items:
+                    self.selected_ref = hit_ref
+                    self.selected_items = {hit_ref}
+                    self.on_select(hit_ref)
+                    self.redraw()
+                else:
+                    self.selected_ref = hit_ref
 
         ar = self._is_ar()
         menu = tk.Menu(self, tearoff=0)
+
+        # Check for overlay elements in current selection
+        app = self._get_app()
+        all_selected = set(self.selected_items) if getattr(self, "selected_items", None) else set()
+        if self.selected_ref:
+            all_selected.add(self.selected_ref)
+
+        sel_overlays = {
+            it for it in all_selected
+            if isinstance(it, tuple) and len(it) == 2 and it[0] in ("V2", "V3", "V4", "A2")
+        }
 
         # Check if right-clicked inside a Timeline Gap
         clicked_gap = None
@@ -3807,9 +3885,19 @@ class DaVinciTimelinePanel(ttk.Frame):
                 label="📋 " + ("تكرار المحدد" if ar else "Duplicate Selected"),
                 command=self.duplicate_selected,
             )
+            if sel_overlays:
+                menu.add_command(
+                    label="⭐ " + (f"حفظ العناصر المحددة كقالب جديد ({len(sel_overlays)})..." if ar else f"Save Selected as Template ({len(sel_overlays)})..."),
+                    command=lambda: app.open_overlay_templates_dialog(selected_refs=sel_overlays) if (app and hasattr(app, "open_overlay_templates_dialog")) else None,
+                )
             if self.selected_ref and self.selected_ref[0] in ("clip", "V1_clip", "A1_clip"):
                 c_idx = self.selected_ref[1]
                 if 0 <= c_idx < len(self.nle.clips):
+                    menu.add_command(
+                        label="✏️ " + (f"إعادة تسمية هذا المقطع (#{c_idx+1})..." if ar else f"Rename Clip #{c_idx+1}..."),
+                        command=lambda ci=c_idx: self._rename_clip_dialog(ci),
+                    )
+                    menu.add_separator()
                     is_linked = getattr(self, "linked_selection", True)
                     menu.add_command(
                         label="⛓️ " + ("فصل مسار الفيديو عن الصوت" if ar else "Unlink Video & Audio") if is_linked else "🔗 " + ("ربط مسار الفيديو بالصوت" if ar else "Link Video & Audio"),
@@ -4114,6 +4202,37 @@ class DaVinciTimelinePanel(ttk.Frame):
             command=lambda: self.on_add_element("logo", click_sec),
         )
         menu.add_separator()
+
+        # Overlay Templates Submenu
+        tpl_menu = tk.Menu(menu, tearoff=0)
+        if sel_overlays:
+            tpl_menu.add_command(
+                label="⭐ " + (f"حفظ العناصر المحددة كقالب جديد ({len(sel_overlays)})..." if ar else f"Save Selected as Template ({len(sel_overlays)})..."),
+                command=lambda: app.open_overlay_templates_dialog(selected_refs=sel_overlays) if (app and hasattr(app, "open_overlay_templates_dialog")) else None,
+            )
+        tpl_menu.add_command(
+            label="💾 " + ("حفظ جميع عناصر التايم لاين كقالب..." if ar else "Save All Timeline Overlays as Template..."),
+            command=lambda: app.open_overlay_templates_dialog() if (app and hasattr(app, "open_overlay_templates_dialog")) else None,
+        )
+        tpl_menu.add_command(
+            label="📋 " + ("إدارة وتصفح مكتبة القوالب الجاهزة..." if ar else "Manage & Browse Saved Templates..."),
+            command=lambda: app.open_overlay_templates_dialog() if (app and hasattr(app, "open_overlay_templates_dialog")) else None,
+        )
+
+        saved_tpls = app.get_saved_overlay_templates() if (app and hasattr(app, "get_saved_overlay_templates")) else {}
+        if saved_tpls:
+            tpl_menu.add_separator()
+            for t_name in list(saved_tpls.keys())[:20]:
+                tpl_menu.add_command(
+                    label=f"✨ {t_name}",
+                    command=lambda tn=t_name: app.apply_overlay_template(tn, replace_existing=True, notify=True) if (app and hasattr(app, "apply_overlay_template")) else None,
+                )
+
+        menu.add_cascade(
+            label="⭐ " + ("قوالب العناصر الجاهزة (Presets)..." if ar else "Overlay Templates (Presets)..."),
+            menu=tpl_menu,
+        )
+        menu.add_separator()
         menu.add_command(
             label="💡 " + ("دليل الاختصارات والتعليمات الشامل..." if ar else "Shortcuts & Application Guide..."),
             command=self.open_shortcuts_guide,
@@ -4156,6 +4275,25 @@ class DaVinciTimelinePanel(ttk.Frame):
             self.redraw()
             ar = self._is_ar()
             self.show_hud_toast("🎯 تم إعادة محاذاة الصوت مع الفيديو بنجاح" if ar else "🎯 Audio re-aligned with video successfully")
+
+    def _rename_clip_dialog(self, c_idx: int):
+        from tkinter import simpledialog
+        ar = self._is_ar()
+        if 0 <= c_idx < len(self.nle.clips):
+            c = self.nle.clips[c_idx]
+            cur_name = c.get("name", f"Clip {c_idx+1}")
+            new_name = simpledialog.askstring(
+                "تسمية المقطع" if ar else "Rename Clip",
+                "أدخل اسماً مخصصاً لهذا المقطع:" if ar else "Enter a custom name for this clip:",
+                initialvalue=cur_name,
+                parent=self,
+            )
+            if new_name is not None and new_name.strip():
+                self.nle.push_undo()
+                c["name"] = new_name.strip()
+                self.on_modified()
+                self.redraw()
+                self.show_hud_toast(f"✏️ {c['name']}")
 
     def _toggle_clip_mute(self, c_idx: int):
         if 0 <= c_idx < len(self.nle.clips):

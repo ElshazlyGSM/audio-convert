@@ -553,8 +553,8 @@ def build_timed_rgba_overlay_filter(
             enable_part = f":enable='between(t,{s_val:.3f},{e_val:.3f})'"
 
         return (
-            f"movie='{img_esc}',format=rgba[{stream_id}];"
-            f"[{input_label}][{stream_id}]overlay=x={x_px}:y={y_px}{enable_part}[{output_label}]"
+            f"movie='{img_esc}':loop=0,setpts=N/(30*TB),format=rgba[{stream_id}];"
+            f"[{input_label}][{stream_id}]overlay=x={x_px}:y={y_px}{enable_part}:format=auto:shortest=1[{output_label}]"
         )
 
     # Dynamic Animation Generation
@@ -661,8 +661,8 @@ def build_timed_rgba_overlay_filter(
     enable_part = f":enable='between(t,{s:.3f},{e:.3f})'"
 
     return (
-        f"movie='{img_esc}',{movie_str}[{stream_id}];"
-        f"[{input_label}][{stream_id}]overlay=x='{x_expr}':y='{y_expr}':eval=frame{enable_part}[{output_label}]"
+        f"movie='{img_esc}':loop=0,setpts=N/(30*TB),{movie_str}[{stream_id}];"
+        f"[{input_label}][{stream_id}]overlay=x='{x_expr}':y='{y_expr}':eval=frame{enable_part}:format=auto:shortest=1[{output_label}]"
     )
 
 
@@ -694,7 +694,7 @@ def build_logo_overlay_filter(
     return (
         f"movie='{logo_esc}',scale={target_w}:-1,format=rgba,"
         f"colorchannelmixer=aa={op_val}[{sid}];"
-        f"[{input_label}][{sid}]overlay={xy_expr}[{output_label}]"
+        f"[{input_label}][{sid}]overlay={xy_expr}:format=auto[{output_label}]"
     )
 
 
@@ -719,7 +719,7 @@ def build_title_banner_filter(
 
     return (
         f"movie='{banner_esc}',format=rgba[{sid}];"
-        f"[{input_label}][{sid}]overlay=(W-w)/2:{y_expr}[{output_label}]"
+        f"[{input_label}][{sid}]overlay=(W-w)/2:{y_expr}:format=auto[{output_label}]"
     )
 
 
@@ -758,7 +758,7 @@ def build_free_logo_overlay_filter(
     return (
         f"movie='{logo_esc}',scale={target_w}:-1,format=rgba,"
         f"colorchannelmixer=aa={op_val}[{sid}];"
-        f"[{input_label}][{sid}]overlay=x={x_px}:y={y_px}{enable_part}[{output_label}]"
+        f"[{input_label}][{sid}]overlay=x={x_px}:y={y_px}{enable_part}:format=auto[{output_label}]"
     )
 
 

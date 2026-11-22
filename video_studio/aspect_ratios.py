@@ -327,7 +327,7 @@ def build_aspect_ratio_filter(
     if (target_ratio == "original" or same_aspect) and not has_custom_transform:
         if in_w == out_w and in_h == out_h:
             return f"[{input_label}]setsar=1[{output_label}]", out_w, out_h
-        return f"[{input_label}]scale={out_w}:{out_h},setsar=1[{output_label}]", out_w, out_h
+        return f"[{input_label}]scale={out_w}:{out_h}:in_range=auto:out_range=tv:out_color_matrix=bt709,setsar=1[{output_label}]", out_w, out_h
 
     # Compute exact pixel placement matching Pillow preview
     eff_fit = "crop" if (target_ratio == "original" and has_custom_transform and fit_mode not in ("blur", "pad")) else fit_mode
@@ -366,22 +366,22 @@ def build_aspect_ratio_filter(
 
     if covers_full_canvas:
         filter_str = (
-            f"[{input_label}]{flip_prefix}scale={scaled_w}:{scaled_h},"
+            f"[{input_label}]{flip_prefix}scale={scaled_w}:{scaled_h}:in_range=auto:out_range=tv:out_color_matrix=bt709,"
             f"crop={out_w}:{out_h}:{crop_x}:{crop_y},setsar=1[{output_label}]"
         )
     elif eff_fit == "blur":
         uid = output_label.replace("[", "").replace("]", "")
         filter_str = (
             f"[{input_label}]{flip_prefix}split=2[bg_in_{uid}][fg_in_{uid}];"
-            f"[bg_in_{uid}]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+            f"[bg_in_{uid}]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:in_range=auto:out_range=tv:out_color_matrix=bt709,"
             f"crop={out_w}:{out_h},boxblur=20:5[bg_{uid}];"
-            f"[fg_in_{uid}]scale={scaled_w}:{scaled_h},"
+            f"[fg_in_{uid}]scale={scaled_w}:{scaled_h}:in_range=auto:out_range=tv:out_color_matrix=bt709,"
             f"crop={vis_w}:{vis_h}:{crop_x}:{crop_y}[fg_{uid}];"
-            f"[bg_{uid}][fg_{uid}]overlay={ix0}:{iy0},setsar=1[{output_label}]"
+            f"[bg_{uid}][fg_{uid}]overlay={ix0}:{iy0}:format=auto,setsar=1[{output_label}]"
         )
     else:
         filter_str = (
-            f"[{input_label}]{flip_prefix}scale={scaled_w}:{scaled_h},"
+            f"[{input_label}]{flip_prefix}scale={scaled_w}:{scaled_h}:in_range=auto:out_range=tv:out_color_matrix=bt709,"
             f"crop={vis_w}:{vis_h}:{crop_x}:{crop_y},"
             f"pad={out_w}:{out_h}:{ix0}:{iy0}:color=black,setsar=1[{output_label}]"
         )

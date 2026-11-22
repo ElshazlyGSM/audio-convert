@@ -1673,22 +1673,26 @@ def convert_audio(
     )
 
     last_percent = -1
+    last_cb_time = 0.0
     for line in process.stdout:
         if cancellation_requested(cancel_callback):
             stop_process(process)
             remove_partial_output(temp_path)
             raise CancelledError("Operation canceled")
         key, separator, value = line.strip().partition("=")
-        if separator != "=" or key != "out_time_ms" or not duration:
+        if separator != "=" or key not in ("out_time_ms", "out_time_us") or not duration:
             continue
         try:
             elapsed = int(value) / 1_000_000
         except ValueError:
             continue
         percent = max(0, min(99, int((elapsed / duration) * 100)))
-        if progress_callback and percent != last_percent:
+        now_cb = time.monotonic()
+        if progress_callback and (percent != last_percent or (percent == 0 and elapsed > 0.5 and now_cb - last_cb_time >= 0.5)):
             last_percent = percent
-            progress_callback(progress_index, total_files, source_path, percent)
+            last_cb_time = now_cb
+            frac_val = round((elapsed / duration) * 100.0, 2) if percent == 0 else float(percent)
+            progress_callback(progress_index, total_files, source_path, frac_val)
 
     if cancellation_requested(cancel_callback):
         stop_process(process)
@@ -1769,22 +1773,26 @@ def convert_video(
             **hidden_subprocess_kwargs(),
         )
         last_percent = -1
+        last_cb_time = 0.0
         for line in process.stdout:
             if cancellation_requested(cancel_callback):
                 stop_process(process)
                 remove_partial_output(temp_path)
                 raise CancelledError("Operation canceled")
             key, separator, value = line.strip().partition("=")
-            if separator != "=" or key != "out_time_ms" or not duration:
+            if separator != "=" or key not in ("out_time_ms", "out_time_us") or not duration:
                 continue
             try:
                 elapsed = int(value) / 1_000_000
             except ValueError:
                 continue
             percent = max(0, min(99, int((elapsed / duration) * 100)))
-            if progress_callback and percent != last_percent:
+            now_cb = time.monotonic()
+            if progress_callback and (percent != last_percent or (percent == 0 and elapsed > 0.5 and now_cb - last_cb_time >= 0.5)):
                 last_percent = percent
-                progress_callback(progress_index, total_files, source_path, percent)
+                last_cb_time = now_cb
+                frac_val = round((elapsed / duration) * 100.0, 2) if percent == 0 else float(percent)
+                progress_callback(progress_index, total_files, source_path, frac_val)
 
         if cancellation_requested(cancel_callback):
             stop_process(process)

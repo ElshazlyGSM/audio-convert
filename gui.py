@@ -890,6 +890,7 @@ from ui_modules import (
     AudioMasteringMixin,
     SilenceWorkflowMixin,
     SubtitlesMixin,
+    OverlayTemplatesMixin,
 )
 from ui_modules.bidi_text import BidiCanvasText
 
@@ -902,6 +903,7 @@ class SongCoverApp(
     AudioMasteringMixin,
     SilenceWorkflowMixin,
     SubtitlesMixin,
+    OverlayTemplatesMixin,
     tk.Tk,
 ):
     def __init__(self):
@@ -1162,10 +1164,10 @@ class SongCoverApp(
 
         # Player Studio Canvas, Render Cache & Dynamic Context-Sensitive Inspector State
         self.active_inspector_context = "video"
-        self.export_opt_framing_var = tk.BooleanVar(value=False)
-        self.export_opt_timeline_var = tk.BooleanVar(value=False)
-        self.export_opt_overlays_var = tk.BooleanVar(value=False)
-        self.export_opt_audio_fx_var = tk.BooleanVar(value=False)
+        self.export_opt_framing_var = tk.BooleanVar(value=True)
+        self.export_opt_timeline_var = tk.BooleanVar(value=True)
+        self.export_opt_overlays_var = tk.BooleanVar(value=True)
+        self.export_opt_audio_fx_var = tk.BooleanVar(value=True)
         self.export_opt_transcript_files_var = tk.BooleanVar(value=False)
         self.export_format_key = "same"
         self.export_size_key = "Match Source"
@@ -2333,7 +2335,8 @@ class SongCoverApp(
             showhandle=True,
             handlesize=10,
             handlepad=12,
-            sashcursor="arrow",
+            cursor="arrow",
+            sashcursor="sb_v_double_arrow",
         )
         self.nle_v_paned.grid(row=0, column=0, sticky="nsew")
 
@@ -2350,7 +2353,8 @@ class SongCoverApp(
             showhandle=True,
             handlesize=10,
             handlepad=12,
-            sashcursor="arrow",
+            cursor="arrow",
+            sashcursor="sb_h_double_arrow",
         )
         top_workspace = self.top_h_paned
 
@@ -2441,9 +2445,7 @@ class SongCoverApp(
 
         # Video Surface (VLC) + Interactive DaVinci Studio Canvas
         self.video_surface = tk.Frame(player_panel, bg="black")
-        self.video_surface.grid(row=1, column=0, sticky="nsew")
         self.video_surface.bind("<Double-Button-1>", lambda _e: None)
-        self.video_surface.grid_remove()
 
         self.player_studio_canvas = tk.Canvas(player_panel, bg="#090c12", highlightthickness=0, takefocus=1)
         self.player_studio_canvas.grid(row=1, column=0, sticky="nsew")
@@ -2563,16 +2565,16 @@ class SongCoverApp(
         self._enable_scale_jump(self.volume_scale, enable_wheel=True)
 
         # ---------------- Right Column: Dynamic Context-Sensitive Inspector + Modular Export ----------------
-        inspector_panel = ttk.Frame(self.top_h_paned)
+        inspector_panel = ttk.Frame(self.top_h_paned, cursor="arrow")
         inspector_panel.columnconfigure(0, weight=1)
         inspector_panel.rowconfigure(2, weight=1)
         self.inspector_panel = inspector_panel
 
         # Row 0: Quick-Add Overlay Palette (adds at current playhead on V3/V2/V4)
-        add_palette = ttk.Frame(inspector_panel)
+        add_palette = ttk.Frame(inspector_panel, cursor="arrow")
         add_palette.grid(row=0, column=0, sticky="ew", pady=(0, 3))
         self.add_palette = add_palette
-        for c_i in range(5):
+        for c_i in range(6):
             add_palette.columnconfigure(c_i, weight=1)
 
         self.btn_pal_txt = ttk.Button(
@@ -2617,11 +2619,20 @@ class SongCoverApp(
             command=lambda: self.davinci_timeline.add_audio_file_dialog() if hasattr(self, "davinci_timeline") else None,
             style="Player.TButton",
         )
-        self.btn_pal_aud.grid(row=0, column=4, sticky="ew", padx=(2, 0))
+        self.btn_pal_aud.grid(row=0, column=4, sticky="ew", padx=2)
         add_tooltip(self.btn_pal_aud, "إضافة ملف صوتي أو مؤثر موسيقي جديد للتايم لاين", "Add Audio Track", app=self)
 
+        self.btn_pal_tpl = ttk.Button(
+            add_palette,
+            text="⭐ القوالب" if is_ar else "⭐ Presets",
+            command=self.open_overlay_templates_dialog,
+            style="PrimaryPlayer.TButton",
+        )
+        self.btn_pal_tpl.grid(row=0, column=5, sticky="ew", padx=(2, 0))
+        add_tooltip(self.btn_pal_tpl, "حفظ وتطبيق قوالب العناصر والشعارات على الفيديو بضغطة واحدة", "Save & Apply Timeline Overlay Templates", app=self)
+
         # Row 1: Tool Context Switcher Bar (clicking any tool shows ONLY its settings in the single slot below)
-        ctx_bar = ttk.Frame(inspector_panel)
+        ctx_bar = ttk.Frame(inspector_panel, cursor="arrow")
         ctx_bar.grid(row=1, column=0, sticky="ew", pady=(0, 4))
         self.ctx_bar = ctx_bar
         for c_i in range(6):
@@ -2682,19 +2693,19 @@ class SongCoverApp(
         add_tooltip(self.btn_ctx_subs, "التفريغ الصوتي التلقائي بالذكاء الاصطناعي وإنشاء الترجمة والكتابة على الفيديو", "AI Transcription & Subtitles", app=self)
 
         # Row 2: Single Dynamic Context-Sensitive Inspector Host (Clean layout with adaptive scroll)
-        self.inspector_host_wrapper = ttk.Frame(inspector_panel)
+        self.inspector_host_wrapper = ttk.Frame(inspector_panel, cursor="arrow")
         self.inspector_host_wrapper.grid(row=2, column=0, sticky="nsew", pady=(0, 2))
         self.inspector_host_wrapper.columnconfigure(0, weight=1)
         self.inspector_host_wrapper.columnconfigure(1, weight=0)
         self.inspector_host_wrapper.rowconfigure(0, weight=1)
 
-        self.inspector_canvas = tk.Canvas(self.inspector_host_wrapper, highlightthickness=0, bg="#161b22", bd=0)
+        self.inspector_canvas = tk.Canvas(self.inspector_host_wrapper, highlightthickness=0, bg="#161b22", bd=0, cursor="arrow")
         self.inspector_canvas.grid(row=0, column=0, sticky="nsew")
 
         self.inspector_scroll = ttk.Scrollbar(self.inspector_host_wrapper, orient="vertical", command=self.inspector_canvas.yview)
         self.inspector_canvas.configure(yscrollcommand=self.inspector_scroll.set)
 
-        self.dynamic_inspector_host = ttk.Frame(self.inspector_canvas)
+        self.dynamic_inspector_host = ttk.Frame(self.inspector_canvas, cursor="arrow")
         self.dynamic_inspector_host_id = self.inspector_canvas.create_window((0, 0), window=self.dynamic_inspector_host, anchor="nw")
         self.dynamic_inspector_host.columnconfigure(0, weight=1)
         self.dynamic_inspector_host.rowconfigure(0, weight=1)
@@ -3701,12 +3712,93 @@ class SongCoverApp(
         )
         self.btn_exp_collapse.grid(row=0, column=3)
 
+        # Custom Export Filename Entry
+        exp_name_frame = ttk.LabelFrame(
+            self.ctx_frame_export,
+            text="🏷️ اسم ملف التصدير (اختياري):" if is_ar else "🏷️ Export File Name (Optional):",
+            padding=(8, 6, 8, 6),
+        )
+        exp_name_frame.grid(row=2, column=0, sticky="ew", pady=(3, 5))
+        self.exp_name_frame = exp_name_frame
+        exp_name_frame.columnconfigure(0, weight=1)
+
+        self.export_custom_name_var = tk.StringVar(value="")
+        self.entry_export_custom_name = BidiCanvasText(
+            exp_name_frame,
+            height=1,
+            single_line=True,
+            placeholder="اكتب اسم ملف التصدير هنا..." if is_ar else "Enter export file name here...",
+            placeholder_fg="#6e7681",
+            bg="#0d1117",
+            fg="#f0f6fc",
+            insertbackground="#58a6ff",
+            selectbackground="#1f6feb",
+            selectforeground="#ffffff",
+            relief="solid",
+            bd=1,
+            highlightthickness=1,
+            highlightbackground="#30363d",
+            highlightcolor="#58a6ff",
+            font=("Segoe UI", 10),
+            padx=8,
+            pady=5,
+        )
+        self.entry_export_custom_name.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self._syncing_export_name = False
+
+        def _on_export_name_changed(*_a):
+            if self._syncing_export_name:
+                return
+            self._syncing_export_name = True
+            try:
+                val = self.entry_export_custom_name.get().strip()
+                self.export_custom_name_var.set(val)
+                self._update_export_name_preview()
+            finally:
+                self._syncing_export_name = False
+
+        def _sync_var_to_export_entry(*_a):
+            if self._syncing_export_name:
+                return
+            self._syncing_export_name = True
+            try:
+                var_val = self.export_custom_name_var.get()
+                entry_val = self.entry_export_custom_name.get()
+                if var_val != entry_val:
+                    self.entry_export_custom_name.delete("1.0", "end")
+                    if var_val:
+                        self.entry_export_custom_name.insert("1.0", var_val)
+                self._update_export_name_preview()
+            finally:
+                self._syncing_export_name = False
+
+        self.entry_export_custom_name.bind("<KeyRelease>", _on_export_name_changed)
+        self.export_custom_name_var.trace_add("write", _sync_var_to_export_entry)
+
+        self.btn_reset_export_name = ttk.Button(
+            exp_name_frame,
+            text="↺",
+            width=3,
+            command=self._reset_export_custom_name,
+            style="Player.TButton",
+        )
+        self.btn_reset_export_name.grid(row=0, column=1, sticky="e")
+
+        self.lbl_export_name_preview = ttk.Label(
+            exp_name_frame,
+            text="",
+            font=("Segoe UI", 8, "italic"),
+            foreground="#8b949e",
+        )
+        self.lbl_export_name_preview.grid(row=1, column=0, columnspan=2, sticky="w", pady=(3, 0))
+
         exp_scope_group = ttk.LabelFrame(
             self.ctx_frame_export,
             text="🎯 نوع ونطاق التصدير المطلـوب:" if is_ar else "🎯 Export Scope & Target:",
             padding=(8, 6, 8, 6),
         )
-        exp_scope_group.grid(row=2, column=0, sticky="ew", pady=(4, 5))
+        exp_scope_group.grid(row=3, column=0, sticky="ew", pady=(4, 5))
         self.exp_scope_group = exp_scope_group
         self.exp_scope_row = exp_scope_group
         exp_scope_group.columnconfigure(0, weight=1)
@@ -3746,7 +3838,7 @@ class SongCoverApp(
             text="🎛️ التعديلات المختارة للتصدير" if is_ar else "🎛️ Selective Edits to Export",
             padding=(6, 4, 6, 4),
         )
-        exp_checks.grid(row=3, column=0, sticky="ew", pady=(2, 4))
+        exp_checks.grid(row=4, column=0, sticky="ew", pady=(2, 4))
         self.exp_checks = exp_checks
         for ci in range(4):
             exp_checks.columnconfigure(ci, weight=1)
@@ -3805,7 +3897,7 @@ class SongCoverApp(
             text="⚙️ الصيغة وجودة الضغط" if is_ar else "⚙️ Format & Quality",
             padding=(6, 4, 6, 4),
         )
-        exp_fmt_row.grid(row=4, column=0, sticky="ew", pady=(2, 4))
+        exp_fmt_row.grid(row=5, column=0, sticky="ew", pady=(2, 4))
         self.exp_fmt_row = exp_fmt_row
         exp_fmt_row.columnconfigure(1, weight=1)
         exp_fmt_row.columnconfigure(3, weight=1)
@@ -3844,7 +3936,7 @@ class SongCoverApp(
             font=("Segoe UI", 8, "italic"),
             wraplength=340,
         )
-        self.master_export_summary_label.grid(row=5, column=0, sticky="ew", pady=(2, 4))
+        self.master_export_summary_label.grid(row=6, column=0, sticky="ew", pady=(2, 4))
 
         self.btn_master_export = ttk.Button(
             self.ctx_frame_export,
@@ -3852,7 +3944,7 @@ class SongCoverApp(
             command=self.start_master_export,
             style="Action.TButton",
         )
-        self.btn_master_export.grid(row=6, column=0, sticky="ew", pady=(2, 2))
+        self.btn_master_export.grid(row=7, column=0, sticky="ew", pady=(2, 2))
 
         self.top_h_paned.add(player_panel, minsize=360, stretch="always")
         self.top_h_paned.add(inspector_panel, minsize=480, stretch="always")
@@ -3869,6 +3961,8 @@ class SongCoverApp(
                 target_x = max(360, pw_w - desired_insp_w)
                 try:
                     self.top_h_paned.sash_place(0, target_x, 0)
+                    self.top_h_paned.configure(cursor="arrow")
+                    inspector_panel.configure(cursor="arrow")
                 except Exception:
                     pass
 
@@ -5566,6 +5660,10 @@ class SongCoverApp(
         output_base = source_path.parent if source_path.is_file() else source_path
         self.output_dir = output_base / "output"
         self.media_files = convert.collect_media_files(self.input_path, self.output_dir)
+        if hasattr(self, "export_custom_name_var"):
+            self.export_custom_name_var.set("")
+        if hasattr(self, "_update_export_name_preview"):
+            self._update_export_name_preview()
 
         source_changed = (prev_source != source_path)
         if source_changed:
@@ -5719,6 +5817,8 @@ class SongCoverApp(
                 self.media_height = vid_h
             if hasattr(self, "nle_project") and dur_f > 0:
                 self.nle_project.update_source_duration_if_single_untouched(dur_f, source_path)
+                if hasattr(self, "_auto_apply_default_template_if_set"):
+                    self._auto_apply_default_template_if_set()
                 tot_tl = max(self.nle_project.total_duration, 0.1)
                 self.timeline_scale.configure(to=tot_tl)
                 if hasattr(self, "davinci_timeline"):
@@ -5771,6 +5871,8 @@ class SongCoverApp(
                 self.media_duration = int(round(dur_f))
                 if hasattr(self, "nle_project") and dur_f > 0:
                     self.nle_project.update_source_duration_if_single_untouched(dur_f, self.input_path)
+                    if hasattr(self, "_auto_apply_default_template_if_set"):
+                        self._auto_apply_default_template_if_set()
             except Exception:
                 self.media_duration = 0
         tot = self._edited_total_duration()
@@ -7923,8 +8025,8 @@ class SongCoverApp(
             # Row 7: Text Color and Background Color (with Full Palette Picker)
             col_row = ttk.Frame(self.item_prop_card)
             col_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=2)
-            col_row.columnconfigure(3, weight=1)
-            col_row.columnconfigure(7, weight=1)
+            col_row.columnconfigure(4, weight=1)
+            col_row.columnconfigure(9, weight=1)
 
             draft_fg_holder = ["white"]
             fg_choices = [(k, info["label_ar"] if is_ar else info["label_en"]) for k, info in BANNER_TEXT_COLORS.items()]
@@ -7949,11 +8051,17 @@ class SongCoverApp(
             sw_fg.configure(command=_pick_draft_fg)
             btn_fg_pal = ttk.Button(col_row, text="🎨", width=2, command=_pick_draft_fg)
             btn_fg_pal.grid(row=0, column=2, padx=(0, 2))
+            add_tooltip(btn_fg_pal, "لوحة الألوان: اختيار لون مخصص للنص", "Color Palette: pick custom text color", app=self)
 
-            fg_cb = ttk.Combobox(col_row, textvariable=draft_fg_cb_var, values=[c[1] for c in fg_choices], state="readonly", width=8)
+            fg_cb_vals = [c[1] for c in fg_choices] + ["🎨 لوحة ألوان..." if is_ar else "🎨 Custom Palette..."]
+            fg_cb = ttk.Combobox(col_row, textvariable=draft_fg_cb_var, values=fg_cb_vals, state="readonly", width=8)
             fg_cb.grid(row=0, column=3, sticky="ew", padx=(0, 6))
             def _on_draft_fg_select(_e=None):
-                k = fg_map.get(draft_fg_cb_var.get())
+                val = draft_fg_cb_var.get()
+                if "لوحة" in val or "Palette" in val:
+                    _pick_draft_fg()
+                    return
+                k = fg_map.get(val)
                 if k:
                     draft_fg_holder[0] = k
                     _refresh_draft_fg_swatch()
@@ -7987,11 +8095,17 @@ class SongCoverApp(
             sw_bg.configure(command=_pick_draft_bg)
             btn_bg_pal = ttk.Button(col_row, text="🎨", width=2, command=_pick_draft_bg)
             btn_bg_pal.grid(row=0, column=6, padx=(0, 2))
+            add_tooltip(btn_bg_pal, "لوحة الألوان: اختيار لون مخصص للخلفية", "Color Palette: pick custom background color", app=self)
 
-            bg_cb = ttk.Combobox(col_row, textvariable=draft_bg_cb_var, values=[c[1] for c in bg_choices], state="readonly", width=10)
+            bg_cb_vals = [c[1] for c in bg_choices] + ["🎨 لوحة ألوان..." if is_ar else "🎨 Custom Palette..."]
+            bg_cb = ttk.Combobox(col_row, textvariable=draft_bg_cb_var, values=bg_cb_vals, state="readonly", width=10)
             bg_cb.grid(row=0, column=7, sticky="ew")
             def _on_draft_bg_select(_e=None):
-                k = bg_map.get(draft_bg_cb_var.get())
+                val = draft_bg_cb_var.get()
+                if "لوحة" in val or "Palette" in val:
+                    _pick_draft_bg()
+                    return
+                k = bg_map.get(val)
                 if k:
                     draft_bg_holder[0] = k
                     _refresh_draft_bg_swatch()
@@ -8002,7 +8116,7 @@ class SongCoverApp(
             fx_row = ttk.Frame(self.item_prop_card)
             fx_row.grid(row=8, column=0, columnspan=2, sticky="ew", pady=2)
             fx_row.columnconfigure(1, weight=1)
-            fx_row.columnconfigure(5, weight=1)
+            fx_row.columnconfigure(6, weight=1)
 
             draft_sw_var = tk.IntVar(value=0)
             draft_sw_str = tk.StringVar(value="0")
@@ -8016,6 +8130,8 @@ class SongCoverApp(
 
             btn_sw_col = tk.Button(fx_row, text="🎨", width=2, height=1, relief="ridge", bd=1, cursor="hand2", bg="#000000", fg="#ffffff", font=("Segoe UI", 7))
             btn_sw_col.grid(row=0, column=3, padx=(0, 6))
+            add_tooltip(btn_sw_col, "لوحة الألوان: اختيار لون مخصص للإطار", "Color Palette: pick custom stroke color", app=self)
+
             def _pick_draft_sw_col():
                 res = self._prompt_color_picker(draft_stroke_col[0], title="اختر لون الإطار" if is_ar else "Choose Stroke Color")
                 if res:
@@ -8034,7 +8150,9 @@ class SongCoverApp(
             sp_sh.bind("<Return>", lambda _e: (draft_sh_var.set(int(float(draft_sh_str.get()))), sh_sl.set(draft_sh_var.get())))
 
             btn_sh_col = tk.Button(fx_row, text="🎨", width=2, height=1, relief="ridge", bd=1, cursor="hand2", bg="#000000", fg="#ffffff", font=("Segoe UI", 7))
-            btn_sh_col.grid(row=0, column=7)
+            btn_sh_col.grid(row=0, column=7, padx=(0, 2))
+            add_tooltip(btn_sh_col, "لوحة الألوان: اختيار لون مخصص للظل", "Color Palette: pick custom shadow color", app=self)
+
             def _pick_draft_sh_col():
                 res = self._prompt_color_picker(draft_shadow_col[0], title="اختر لون الظل" if is_ar else "Choose Shadow Color")
                 if res:
@@ -8336,8 +8454,8 @@ class SongCoverApp(
             # Row 9: Text Color and Background Color (with Full Palette Picker)
             col_row = ttk.Frame(self.item_prop_card)
             col_row.grid(row=9, column=0, columnspan=2, sticky="ew", pady=2)
-            col_row.columnconfigure(3, weight=1)
-            col_row.columnconfigure(7, weight=1)
+            col_row.columnconfigure(4, weight=1)
+            col_row.columnconfigure(9, weight=1)
 
             fg_choices = [(k, info["label_ar"] if is_ar else info["label_en"]) for k, info in BANNER_TEXT_COLORS.items()]
             fg_map = {d: k for k, d in fg_choices}
@@ -8366,11 +8484,17 @@ class SongCoverApp(
             sw_fg.configure(command=_pick_fg)
             btn_fg_pal = ttk.Button(col_row, text="🎨", width=2, command=_pick_fg)
             btn_fg_pal.grid(row=0, column=2, padx=(0, 2))
+            add_tooltip(btn_fg_pal, "لوحة الألوان: اختيار لون مخصص للنص", "Color Palette: pick custom text color", app=self)
 
-            fg_cb = ttk.Combobox(col_row, textvariable=fg_var, values=[c[1] for c in fg_choices], state="readonly", width=8)
+            fg_cb_vals = [c[1] for c in fg_choices] + ["🎨 لوحة ألوان..." if is_ar else "🎨 Custom Palette..."]
+            fg_cb = ttk.Combobox(col_row, textvariable=fg_var, values=fg_cb_vals, state="readonly", width=8)
             fg_cb.grid(row=0, column=3, sticky="ew", padx=(0, 6))
             def _on_fg_select(_e=None):
-                k = fg_map.get(fg_var.get())
+                val = fg_var.get()
+                if "لوحة" in val or "Palette" in val:
+                    _pick_fg()
+                    return
+                k = fg_map.get(val)
                 if k:
                     item["text_color"] = k
                     _refresh_fg_swatch()
@@ -8412,11 +8536,17 @@ class SongCoverApp(
             sw_bg.configure(command=_pick_bg)
             btn_bg_pal = ttk.Button(col_row, text="🎨", width=2, command=_pick_bg)
             btn_bg_pal.grid(row=0, column=6, padx=(0, 2))
+            add_tooltip(btn_bg_pal, "لوحة الألوان: اختيار لون مخصص للخلفية", "Color Palette: pick custom background color", app=self)
 
-            bg_cb = ttk.Combobox(col_row, textvariable=bg_var, values=[c[1] for c in bg_choices], state="readonly", width=10)
+            bg_cb_vals = [c[1] for c in bg_choices] + ["🎨 لوحة ألوان..." if is_ar else "🎨 Custom Palette..."]
+            bg_cb = ttk.Combobox(col_row, textvariable=bg_var, values=bg_cb_vals, state="readonly", width=10)
             bg_cb.grid(row=0, column=7, sticky="ew")
             def _on_bg_select(_e=None):
-                k = bg_map.get(bg_var.get())
+                val = bg_var.get()
+                if "لوحة" in val or "Palette" in val:
+                    _pick_bg()
+                    return
+                k = bg_map.get(val)
                 if k:
                     item["bg_color"] = k
                     _refresh_bg_swatch()
@@ -8430,7 +8560,7 @@ class SongCoverApp(
             fx_row = ttk.Frame(self.item_prop_card)
             fx_row.grid(row=10, column=0, columnspan=2, sticky="ew", pady=2)
             fx_row.columnconfigure(1, weight=1)
-            fx_row.columnconfigure(5, weight=1)
+            fx_row.columnconfigure(6, weight=1)
 
             cur_sw = int(item.get("stroke_width", 0))
             sw_str = tk.StringVar(value=f"{cur_sw}")
@@ -8459,6 +8589,8 @@ class SongCoverApp(
             cur_sw_col = str(item.get("stroke_color", "#000000"))
             btn_sw_col = tk.Button(fx_row, text="🎨", width=2, height=1, relief="ridge", bd=1, cursor="hand2", bg=self._resolve_color_hex(cur_sw_col, default="#000000"), fg=self._contrast_fg(cur_sw_col), font=("Segoe UI", 7))
             btn_sw_col.grid(row=0, column=3, padx=(0, 6))
+            add_tooltip(btn_sw_col, "لوحة الألوان: اختيار لون مخصص للإطار", "Color Palette: pick custom stroke color", app=self)
+
             def _pick_sw_col():
                 res = self._prompt_color_picker(item.get("stroke_color", "#000000"), title="اختر لون الإطار" if is_ar else "Choose Stroke Color")
                 if res:
@@ -8495,7 +8627,9 @@ class SongCoverApp(
 
             cur_sh_col = str(item.get("shadow_color", "#000000"))
             btn_sh_col = tk.Button(fx_row, text="🎨", width=2, height=1, relief="ridge", bd=1, cursor="hand2", bg=self._resolve_color_hex(cur_sh_col, default="#000000"), fg=self._contrast_fg(cur_sh_col), font=("Segoe UI", 7))
-            btn_sh_col.grid(row=0, column=7)
+            btn_sh_col.grid(row=0, column=7, padx=(0, 2))
+            add_tooltip(btn_sh_col, "لوحة الألوان: اختيار لون مخصص للظل", "Color Palette: pick custom shadow color", app=self)
+
             def _pick_sh_col():
                 res = self._prompt_color_picker(item.get("shadow_color", "#000000"), title="اختر لون الظل" if is_ar else "Choose Shadow Color")
                 if res:
@@ -9120,6 +9254,7 @@ class SongCoverApp(
         self.cancel_event.clear()
         self.active_operation = operation
         self.active_operation_button = button
+        self._master_export_rendering = False
         now = time.monotonic()
         self.run_started_at = now
         self._completed_file_durations = []
@@ -9171,6 +9306,11 @@ class SongCoverApp(
         if hasattr(self, "btn_master_export"):
             self.btn_master_export.configure(command=self.start_master_export)
             self.btn_master_export.configure(text=self.text("master_export_btn"))
+        if hasattr(self, "_refresh_master_export_summary"):
+            try:
+                self._refresh_master_export_summary()
+            except Exception:
+                pass
         self.active_operation = None
         self.active_operation_button = None
 
@@ -9200,7 +9340,31 @@ class SongCoverApp(
         self.status_var.set(self.text("running"))
         self._set_busy(True)
         self.progress.configure(mode="determinate", maximum=max(len(self.media_files), 1) * 100, value=0)
-        self.progress_var.set(self.text("processed", current=0, total=len(self.media_files)))
+        total_files = len(self.media_files)
+        if total_files > 1:
+            self.progress_var.set(
+                self.text(
+                    "progress_detail_multi",
+                    current=1,
+                    total=total_files,
+                    file_percent=0,
+                    overall_percent=0,
+                    remaining_percent=100,
+                    elapsed="00:00",
+                    eta=self.text("estimating"),
+                )
+            )
+        else:
+            self.progress_var.set(
+                self.text(
+                    "progress_detail",
+                    file_percent=0,
+                    overall_percent=0,
+                    remaining_percent=100,
+                    elapsed="00:00",
+                    eta=self.text("estimating"),
+                )
+            )
 
         self.worker = threading.Thread(
             target=self._run_conversion,
@@ -9238,7 +9402,31 @@ class SongCoverApp(
         self.status_var.set(self.text("running"))
         self._set_busy(True)
         self.progress.configure(mode="determinate", maximum=max(len(video_files), 1) * 100, value=0)
-        self.progress_var.set(self.text("processed", current=0, total=len(video_files)))
+        total_vids = len(video_files)
+        if total_vids > 1:
+            self.progress_var.set(
+                self.text(
+                    "progress_detail_multi",
+                    current=1,
+                    total=total_vids,
+                    file_percent=0,
+                    overall_percent=0,
+                    remaining_percent=100,
+                    elapsed="00:00",
+                    eta=self.text("estimating"),
+                )
+            )
+        else:
+            self.progress_var.set(
+                self.text(
+                    "progress_detail",
+                    file_percent=0,
+                    overall_percent=0,
+                    remaining_percent=100,
+                    elapsed="00:00",
+                    eta=self.text("estimating"),
+                )
+            )
 
         self.worker = threading.Thread(
             target=self._run_conversion,
@@ -9761,55 +9949,62 @@ class SongCoverApp(
                 elif message == "\n__FAILED__":
                     self._finish(self.text("failed"), failed=True)
                 elif isinstance(message, tuple) and message[0] == "progress":
-                    _, current, total, source_name, file_percent = message
-                    now = time.monotonic()
-                    if not hasattr(self, "_last_completed_file_index"):
-                        self._last_completed_file_index = -1
-                        self._completed_file_durations = []
-                        self._current_file_start_time = now
+                    if getattr(self, "_master_export_rendering", False):
+                        continue
+                    try:
+                        _, current, total, source_name, file_percent = message
+                        display_file_p = int(file_percent)
+                        self._last_progress_state = (current, total, source_name, file_percent)
+                        now = time.monotonic()
+                        if not hasattr(self, "_last_completed_file_index"):
+                            self._last_completed_file_index = -1
+                            self._completed_file_durations = []
+                            self._current_file_start_time = now
 
-                    if current > self._last_completed_file_index:
-                        if self._last_completed_file_index >= 0:
-                            f_dur = max(0.2, now - getattr(self, "_current_file_start_time", now))
-                            self._completed_file_durations.append(f_dur)
-                        self._current_file_start_time = now
-                        self._last_completed_file_index = current
+                        if current > self._last_completed_file_index:
+                            if self._last_completed_file_index >= 0:
+                                f_dur = max(0.2, now - getattr(self, "_current_file_start_time", now))
+                                self._completed_file_durations.append(f_dur)
+                            self._current_file_start_time = now
+                            self._last_completed_file_index = current
 
-                    overall_units = min(total * 100, current * 100 + file_percent)
-                    overall_percent = int((overall_units / max(total * 100, 1)) * 100)
-                    remaining_percent = max(0, 100 - overall_percent)
-                    eta = self._estimate_remaining_time(overall_units, total * 100, current=current, total=total, file_percent=file_percent)
-                    elapsed = self._format_seconds(now - self.run_started_at) if self.run_started_at else "00:00"
-                    self.progress.configure(maximum=max(total, 1) * 100, value=overall_units)
-                    if source_name and current < total:
-                        if total > 1:
-                            self.progress_var.set(
-                                self.text(
-                                    "progress_detail_multi",
-                                    current=current + 1,
-                                    total=total,
-                                    file_percent=file_percent,
-                                    overall_percent=overall_percent,
-                                    remaining_percent=remaining_percent,
-                                    elapsed=elapsed,
-                                    eta=eta,
+                        overall_units = min(total * 100, current * 100 + file_percent)
+                        overall_percent = int((overall_units / max(total * 100, 1)) * 100)
+                        remaining_percent = max(0, 100 - overall_percent)
+                        eta = self._estimate_remaining_time(overall_units, total * 100, current=current, total=total, file_percent=file_percent)
+                        elapsed = self._format_seconds(now - self.run_started_at) if self.run_started_at else "00:00"
+                        self.progress.configure(maximum=max(total, 1) * 100, value=overall_units)
+                        if source_name and current < total:
+                            if total > 1:
+                                self.progress_var.set(
+                                    self.text(
+                                        "progress_detail_multi",
+                                        current=current + 1,
+                                        total=total,
+                                        file_percent=display_file_p,
+                                        overall_percent=overall_percent,
+                                        remaining_percent=remaining_percent,
+                                        elapsed=elapsed,
+                                        eta=eta,
+                                    )
                                 )
-                            )
+                            else:
+                                self.progress_var.set(
+                                    self.text(
+                                        "progress_detail",
+                                        file_percent=display_file_p,
+                                        overall_percent=overall_percent,
+                                        remaining_percent=remaining_percent,
+                                        elapsed=elapsed,
+                                        eta=eta,
+                                    )
+                                )
+                            self.status_var.set(source_name)
                         else:
-                            self.progress_var.set(
-                                self.text(
-                                    "progress_detail",
-                                    file_percent=file_percent,
-                                    overall_percent=overall_percent,
-                                    remaining_percent=remaining_percent,
-                                    elapsed=elapsed,
-                                    eta=eta,
-                                )
-                            )
-                        self.status_var.set(source_name)
-                    else:
-                        final_txt = self.text("processed_single") if total <= 1 else self.text("processed", current=current, total=total)
-                        self.progress_var.set(final_txt)
+                            final_txt = self.text("processed_single") if total <= 1 else self.text("processed", current=current, total=total)
+                            self.progress_var.set(final_txt)
+                    except Exception:
+                        pass
                 elif isinstance(message, tuple) and message[0] == "preview":
                     _, payload = message
                     self._show_preview_dialog(payload)
@@ -9831,15 +10026,89 @@ class SongCoverApp(
                     self._append_log(message)
         except queue.Empty:
             pass
-        self.after(100, self._drain_messages)
+        except Exception:
+            pass
+        finally:
+            try:
+                # Live real-time elapsed timer update every second while an operation is busy
+                if getattr(self, "busy", False) and getattr(self, "run_started_at", None):
+                    now_mono = time.monotonic()
+                    if now_mono - getattr(self, "_last_live_timer_tick", 0.0) >= 0.75:
+                        self._last_live_timer_tick = now_mono
+                        self._tick_live_progress_timer(now_mono)
+            except Exception:
+                pass
+            self.after(100, self._drain_messages)
+
+    def _tick_live_progress_timer(self, now_mono):
+        if not getattr(self, "busy", False) or not self.run_started_at:
+            return
+        if getattr(self, "_master_export_rendering", False):
+            return
+        elapsed = self._format_seconds(now_mono - self.run_started_at)
+        p_state = getattr(self, "_last_progress_state", None)
+        if p_state:
+            current, total, source_name, file_percent = p_state
+            display_file_p = int(file_percent)
+            if source_name and current < total:
+                overall_units = min(total * 100, current * 100 + file_percent)
+                overall_percent = int((overall_units / max(total * 100, 1)) * 100)
+                remaining_percent = max(0, 100 - overall_percent)
+                eta = self._estimate_remaining_time(overall_units, total * 100, current=current, total=total, file_percent=file_percent)
+                if total > 1:
+                    self.progress_var.set(
+                        self.text(
+                            "progress_detail_multi",
+                            current=current + 1,
+                            total=total,
+                            file_percent=display_file_p,
+                            overall_percent=overall_percent,
+                            remaining_percent=remaining_percent,
+                            elapsed=elapsed,
+                            eta=eta,
+                        )
+                    )
+                else:
+                    self.progress_var.set(
+                        self.text(
+                            "progress_detail",
+                            file_percent=display_file_p,
+                            overall_percent=overall_percent,
+                            remaining_percent=remaining_percent,
+                            elapsed=elapsed,
+                            eta=eta,
+                        )
+                    )
+        else:
+            self.progress_var.set(
+                self.text(
+                    "progress_detail",
+                    file_percent=0,
+                    overall_percent=0,
+                    remaining_percent=100,
+                    elapsed=elapsed,
+                    eta=self.text("estimating"),
+                )
+            )
 
     def _finish(self, status, failed=False, canceled=False):
+        self._master_export_rendering = False
+        self._last_progress_state = None
+        self._last_live_timer_tick = 0.0
         self._restore_operation_buttons()
         self.progress.stop()
+        if not failed and not canceled:
+            try:
+                self.progress.configure(value=self.progress.cget("maximum"))
+            except Exception:
+                pass
         self._set_busy(False)
         self.status_var.set(status)
-        if self.open_output_var.get() and not failed and not canceled:
-            self.open_folder(self.output_dir)
+
+        target_dir = getattr(self, "_last_exported_dir", None) or self.output_dir or (self.input_path.parent / "output" if getattr(self, "input_path", None) else None)
+        if target_dir:
+            self.output_dir = Path(target_dir)
+
         if failed:
             err_msg = getattr(self, "last_error_message", None)
             display_err = f"{self.text('error_check_log')}\n\n{err_msg}" if err_msg else self.text("error_check_log")
@@ -9847,7 +10116,44 @@ class SongCoverApp(
             if hasattr(self, "log_visible") and not self.log_visible and hasattr(self, "toggle_log_drawer"):
                 self.toggle_log_drawer()
         elif not canceled:
-            messagebox.showinfo(self.text("app_title"), self.text("files_ready"))
+            is_ar = (getattr(self, "language_var", None) and self.language_var.get() == "العربية")
+            last_file = getattr(self, "_last_exported_file", None)
+            batch_count = getattr(self, "_last_batch_count", None)
+
+            if batch_count and batch_count > 1:
+                title_msg = "اكتمل التصدير" if is_ar else "Export Complete"
+                body_msg = (
+                    f"🎉 تم تصدير {batch_count} مقاطع بنجاح!\n\n"
+                    f"📂 المجلد: {target_dir}"
+                    if is_ar else
+                    f"🎉 Successfully exported {batch_count} clips!\n\n"
+                    f"📂 Folder: {target_dir}"
+                )
+            elif last_file and last_file.exists():
+                title_msg = "اكتمل التصدير" if is_ar else "Export Complete"
+                body_msg = (
+                    f"🎉 تم تصدير الفيديو بنجاح!\n\n"
+                    f"📄 اسم الملف: {last_file.name}\n"
+                    f"📂 المجلد: {target_dir}"
+                    if is_ar else
+                    f"🎉 Video exported successfully!\n\n"
+                    f"📄 File: {last_file.name}\n"
+                    f"📂 Folder: {target_dir}"
+                )
+            else:
+                title_msg = self.text("app_title")
+                body_msg = self.text("files_ready")
+
+            messagebox.showinfo(title_msg, body_msg)
+
+            if target_dir and (self.open_output_var.get() or getattr(self, "active_operation", "") == "master_export"):
+                if last_file and last_file.exists() and sys.platform.startswith("win"):
+                    try:
+                        subprocess.Popen(f'explorer /select,"{last_file}"')
+                    except Exception:
+                        self.open_folder(target_dir)
+                else:
+                    self.open_folder(target_dir)
 
     def _finish_fetch_youtube_formats(self):
         self._restore_operation_buttons()
@@ -9939,7 +10245,7 @@ class SongCoverApp(
 
     def _progress_request(self, current, total, source_path, file_percent=0):
         source_name = source_path.name if source_path else None
-        self.messages.put(("progress", current, total, source_name, int(file_percent or 0)))
+        self.messages.put(("progress", current, total, source_name, float(file_percent or 0)))
 
     def _estimate_remaining_time(self, progress_units, total_units, current=0, total=1, file_percent=0):
         if not self.run_started_at or progress_units <= 0 or progress_units >= total_units:
@@ -9972,17 +10278,18 @@ class SongCoverApp(
                 avg_file_time = sum(completed_durs) / len(completed_durs)
                 cur_frac_left = max(0.0, 1.0 - (file_percent / 100.0))
                 cur_file_rem = cur_frac_left * avg_file_time
-                if effective_rate > 0 and file_percent > 10:
-                    rate_based_cur_rem = (100 - file_percent) / (effective_rate * (total_units / (total * 100)))
+                if effective_rate > 0 and file_percent > 5:
+                    scale = float(total_units) / float(max(1, total * 100))
+                    rate_based_cur_rem = (100 - file_percent) / max(0.01, effective_rate * scale)
                     cur_file_rem = 0.6 * rate_based_cur_rem + 0.4 * cur_file_rem
                 raw_remaining = cur_file_rem + (remaining_files_after_cur * avg_file_time)
             else:
-                if effective_rate > 0 and overall_units >= 2:
+                if effective_rate > 0 and (progress_units >= 0.5 or elapsed_total >= 1.2):
                     raw_remaining = (total_units - progress_units) / effective_rate
                 else:
                     return self.text("estimating")
         else:
-            if effective_rate > 0 and overall_units >= 2:
+            if effective_rate > 0 and (progress_units >= 0.5 or elapsed_total >= 1.2):
                 raw_remaining = (total_units - progress_units) / effective_rate
             else:
                 return self.text("estimating")
@@ -9990,7 +10297,7 @@ class SongCoverApp(
         # Smooth changes using exponential moving average to prevent fluctuating jitter
         prev_smoothed = getattr(self, "_smoothed_eta_seconds", None)
         if prev_smoothed is not None and abs(prev_smoothed - raw_remaining) < 300:
-            smoothed = 0.82 * prev_smoothed + 0.18 * raw_remaining
+            smoothed = 0.85 * prev_smoothed + 0.15 * raw_remaining
         else:
             smoothed = raw_remaining
 

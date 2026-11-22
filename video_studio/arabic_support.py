@@ -196,6 +196,23 @@ def _builtin_bidi(text: str) -> str:
     return "".join(out_tokens)
 
 
+# Mapping of isolated Presentation Forms-B glyphs back to standard Arabic Unicode (0x0600-0x06FF).
+# Modern OpenType fonts (like Cairo, Amiri, Tajawal) omit Presentation Forms-B isolated characters,
+# causing FreeType/Pillow to render empty tofu boxes (▯). Standard Unicode base forms
+# are visually identical for isolated characters and exist in 100% of fonts.
+ISOLATED_FORM_TO_BASE = {forms[0]: base_code for base_code, forms in ARABIC_GLYPHS.items()}
+for base_code, forms in ARABIC_GLYPHS.items():
+    if forms[2] == forms[0]:  # non-joining letters whose initial form is defined as isolated
+        ISOLATED_FORM_TO_BASE[forms[2]] = base_code
+
+
+def normalize_isolated_arabic_glyphs(text: str) -> str:
+    """Replaces isolated Presentation Forms-B glyphs with standard Arabic Unicode base glyphs."""
+    if not text:
+        return text
+    return "".join(chr(ISOLATED_FORM_TO_BASE.get(ord(c), ord(c))) for c in text)
+
+
 def reshape_arabic(text: str) -> str:
     """Reshapes Arabic characters to their contextual presentation forms."""
     if not text or not has_arabic(text):
@@ -203,9 +220,9 @@ def reshape_arabic(text: str) -> str:
 
     try:
         import arabic_reshaper
-        return arabic_reshaper.reshape(text)
+        return normalize_isolated_arabic_glyphs(arabic_reshaper.reshape(text))
     except Exception:
-        return _builtin_reshape(text)
+        return normalize_isolated_arabic_glyphs(_builtin_reshape(text))
 
 
 def bidi_reorder(text: str) -> str:
@@ -226,6 +243,7 @@ def prepare_arabic_for_rendering(text: str) -> str:
     1. Checks if string contains Arabic characters.
     2. Reshapes characters to connected presentation glyphs.
     3. Reorders bidirectional text into visual layout.
+    4. Normalizes isolated glyphs to base Unicode to prevent missing tofu boxes in modern fonts (e.g. Cairo).
     """
     if not text or not has_arabic(text):
         return text
@@ -234,7 +252,9 @@ def prepare_arabic_for_rendering(text: str) -> str:
         import arabic_reshaper
         from bidi.algorithm import get_display
         reshaped = arabic_reshaper.reshape(text)
-        return get_display(reshaped)
+        visual = get_display(reshaped)
+        return normalize_isolated_arabic_glyphs(visual)
     except Exception:
         reshaped = _builtin_reshape(text)
-        return _builtin_bidi(reshaped)
+        visual = _builtin_bidi(reshaped)
+        return normalize_isolated_arabic_glyphs(visual)

@@ -236,9 +236,9 @@ class StudioCanvasMixin:
         }
         target_aspect = aspect_Lookup.get(ratio_key, src_aspect)
 
-        pad_y = 14
-        pad_x = 14
-        avail_h = max(40, ch - (pad_y * 2) - 10)
+        pad_y = 16
+        pad_x = 16
+        avail_h = max(40, ch - (pad_y * 2) - 14)
         avail_w = max(40, cw - (pad_x * 2))
         box_h = avail_h
         box_w = max(24, int(round(box_h * target_aspect)))
@@ -246,8 +246,8 @@ class StudioCanvasMixin:
             box_w = avail_w
             box_h = max(24, int(round(box_w / target_aspect)))
 
-        vx0 = (cw - box_w) // 2
-        vy0 = (ch - 12 - box_h) // 2
+        vx0 = max(pad_x, (cw - box_w) // 2)
+        vy0 = max(pad_y, (ch - 16 - box_h) // 2)
         return vx0, vy0, box_w, box_h, target_aspect, ratio_key
 
     def _ensure_playback_overlay(self):
@@ -350,7 +350,7 @@ class StudioCanvasMixin:
             cw = max(40, self.player_studio_canvas.winfo_width())
             ch = max(40, self.player_studio_canvas.winfo_height())
             vx0, vy0, box_w, box_h, _aspect, _ratio_key = self._get_player_video_box_metrics(cw, ch)
-            self.video_surface.place(x=vx0, y=vy0, width=box_w, height=box_h)
+            self.video_surface.place(in_=self.player_studio_canvas, x=vx0, y=vy0, width=box_w, height=box_h)
             try:
                 tk.Misc.tkraise(self.video_surface)
             except Exception:
@@ -369,6 +369,13 @@ class StudioCanvasMixin:
     def _show_studio_canvas(self):
         self.studio_live_preview_mode = True
         self._hide_playback_overlay()
+        if hasattr(self, "video_surface"):
+            try:
+                self.video_surface.place_forget()
+                self.video_surface.place(x=-9999, y=-9999, width=1, height=1)
+                self.video_surface.lower()
+            except Exception:
+                pass
         if hasattr(self, "player_studio_canvas"):
             try:
                 tk.Misc.tkraise(self.player_studio_canvas)
@@ -1272,6 +1279,7 @@ class StudioCanvasMixin:
                         flip_h=xf["flip_h"],
                         clamp_edges=xf["clamp_edges"],
                     )
+                self._player_rendered_frame_im = final_im
                 self._player_photo_image = ImageTk.PhotoImage(final_im)
                 self.player_studio_canvas.create_image(vx0, vy0, anchor="nw", image=self._player_photo_image)
             except Exception:
@@ -1321,9 +1329,21 @@ class StudioCanvasMixin:
         )
 
         # 7. Sync video_surface placement and overlay geometry if video is currently playing
-        if self._is_playing() and hasattr(self, "video_surface"):
-            self.video_surface.place(x=vx0, y=vy0, width=box_w, height=box_h)
-            self._sync_playback_overlay_geometry()
+        if hasattr(self, "video_surface"):
+            if self._is_playing():
+                self.video_surface.place(in_=self.player_studio_canvas, x=vx0, y=vy0, width=box_w, height=box_h)
+                try:
+                    tk.Misc.tkraise(self.video_surface)
+                except Exception:
+                    pass
+                self._sync_playback_overlay_geometry()
+            else:
+                try:
+                    self.video_surface.place_forget()
+                    self.video_surface.place(x=-9999, y=-9999, width=1, height=1)
+                    self.video_surface.lower()
+                except Exception:
+                    pass
 
         # 8. Framing Border & Margins
         border_col = "#30363d" if ratio_key in ("9:16", "1:1", "4:5") else "#161b22"
@@ -1840,6 +1860,43 @@ class StudioCanvasMixin:
             label="↺ " + ("إعادة توسيط الكادر والزوم (1.0x)" if is_ar else "Reset Video Pan & Zoom (1.0x)"),
             command=self._reset_video_transform,
         )
+        # Overlay Templates Submenu
+        tpl_menu = tk.Menu(menu, tearoff=0)
+        sel_refs = None
+        if hasattr(self, "davinci_timeline") and getattr(self.davinci_timeline, "selected_items", None):
+            all_s = self.davinci_timeline.selected_items
+            sel_refs = {it for it in all_s if isinstance(it, tuple) and len(it) == 2 and it[0] in ("V2", "V3", "V4", "A2")}
+        if not sel_refs and sel_norm and sel_norm[0] in ("V2", "V3", "V4"):
+            sel_refs = {(sel_norm[0], sel_norm[1])}
+
+        if sel_refs:
+            tpl_menu.add_command(
+                label="⭐ " + (f"حفظ العناصر المحددة كقالب جديد ({len(sel_refs)})..." if is_ar else f"Save Selected as Template ({len(sel_refs)})..."),
+                command=lambda: self.open_overlay_templates_dialog(selected_refs=sel_refs) if hasattr(self, "open_overlay_templates_dialog") else None,
+            )
+        tpl_menu.add_command(
+            label="💾 " + ("حفظ جميع عناصر التايم لاين كقالب..." if is_ar else "Save All Timeline Overlays as Template..."),
+            command=lambda: self.open_overlay_templates_dialog() if hasattr(self, "open_overlay_templates_dialog") else None,
+        )
+        tpl_menu.add_command(
+            label="📋 " + ("إدارة وتصفح مكتبة القوالب الجاهزة..." if is_ar else "Manage & Browse Saved Templates..."),
+            command=lambda: self.open_overlay_templates_dialog() if hasattr(self, "open_overlay_templates_dialog") else None,
+        )
+
+        saved_tpls = self.get_saved_overlay_templates() if hasattr(self, "get_saved_overlay_templates") else {}
+        if saved_tpls:
+            tpl_menu.add_separator()
+            for t_name in list(saved_tpls.keys())[:20]:
+                tpl_menu.add_command(
+                    label=f"✨ {t_name}",
+                    command=lambda tn=t_name: self.apply_overlay_template(tn, replace_existing=True, notify=True) if hasattr(self, "apply_overlay_template") else None,
+                )
+
+        menu.add_cascade(
+            label="⭐ " + ("قوالب العناصر الجاهزة (Presets)..." if is_ar else "Overlay Templates (Presets)..."),
+            menu=tpl_menu,
+        )
+        menu.add_separator()
         menu.add_command(
             label="🎨 " + ("تصحيح وتدرج الألوان..." if is_ar else "Color Grading Dialog..."),
             command=self.open_video_color_dialog,

@@ -10,6 +10,7 @@ from ui_modules.playback_sync import PlaybackSyncMixin
 from ui_modules.audio_mastering import AudioMasteringMixin
 from ui_modules.silence_workflow import SilenceWorkflowMixin
 from ui_modules.subtitles_manager import SubtitlesMixin
+from ui_modules.overlay_templates import OverlayTemplatesMixin
 
 __all__ = [
     "MasterExportMixin",
@@ -19,4 +20,5 @@ __all__ = [
     "AudioMasteringMixin",
     "SilenceWorkflowMixin",
     "SubtitlesMixin",
+    "OverlayTemplatesMixin",
 ]

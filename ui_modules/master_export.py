@@ -60,8 +60,9 @@ class MasterExportMixin:
 
         sz_items = [
             ("Match Source", "🎯 نفس جودة وحجم المصدر" if is_ar else "🎯 Match Source (Original Size)"),
-            ("Smart Compress", "⚡ ضغط ذكي ممتاز (تقليل الحجم مع حفظ الجودة)" if is_ar else "⚡ Smart Compress (Crisp Quality, Small Size)"),
-            ("High Compress", "🗜️ ضغط قوي (أصغر حجم ممكن للمشاركة)" if is_ar else "🗜️ High Compression (Smallest Size)"),
+            ("Smart Compress", "⚡ ضغط ذكي متوازن (~30 ميجا لدقيقتين)" if is_ar else "⚡ Smart Compress (Balanced Quality, ~30MB)"),
+            ("High Compress", "🗜️ ضغط قوي (~18-20 ميجا لدقيقتين)" if is_ar else "🗜️ High Compression (Small File, ~20MB)"),
+            ("Ultra Compress", "📦 ضغط فائق جداً (~12-15 ميجا - واتساب وتليجرام)" if is_ar else "📦 Ultra Compress (Smallest File, ~12-15MB)"),
             ("Very High", "جودة فائقة (CRF 18)" if is_ar else "Ultra Quality (CRF 18)"),
             ("High", "جودة عالية متوازنة (CRF 21)" if is_ar else "High Quality (CRF 21)"),
             ("Medium", "جودة متوسطة مضغوطة (CRF 26)" if is_ar else "Medium Quality (CRF 26)"),
@@ -105,6 +106,62 @@ class MasterExportMixin:
 
     def _on_export_scope_changed(self):
         self._refresh_master_export_summary()
+        self._update_export_name_preview()
+
+    def _reset_export_custom_name(self):
+        if hasattr(self, "export_custom_name_var"):
+            self.export_custom_name_var.set("")
+        if hasattr(self, "entry_export_custom_name") and hasattr(self.entry_export_custom_name, "delete"):
+            self.entry_export_custom_name.delete("1.0", "end")
+        self._update_export_name_preview()
+
+    def _update_export_name_preview(self):
+        if not hasattr(self, "lbl_export_name_preview") or not self.lbl_export_name_preview.winfo_exists():
+            return
+        is_ar = (getattr(self, "language_var", None) and self.language_var.get() == "العربية")
+        stem = self.input_path.stem if getattr(self, "input_path", None) else "video"
+        
+        c_name = ""
+        if hasattr(self, "entry_export_custom_name") and hasattr(self.entry_export_custom_name, "get"):
+            c_name = self.entry_export_custom_name.get().strip()
+        if not c_name and hasattr(self, "export_custom_name_var"):
+            c_name = self.export_custom_name_var.get().strip()
+
+        fmt = getattr(self, "export_format_key", ".mp4")
+        ext = ".mp4" if (not fmt or fmt in ("same", ".mp4_hevc")) else fmt.lower()
+        scope = self.export_scope_var.get() if hasattr(self, "export_scope_var") else "all"
+
+        if scope == "separate":
+            base = c_name if c_name else stem
+            preview = f"معاينة: {base}_مقطع_01{ext} ، {base}_مقطع_02{ext} ..." if is_ar else f"Preview: {base}_clip01{ext}, {base}_clip02{ext} ..."
+        elif scope == "selected":
+            sel_idx = 1
+            clip_title = ""
+            sel_ref = getattr(self, "player_canvas_selected", None)
+            if isinstance(sel_ref, tuple) and sel_ref[0] in ("clip", "V1_clip", "A1_clip"):
+                sel_idx = sel_ref[1] + 1
+                if hasattr(self, "nle_project") and 0 <= sel_ref[1] < len(self.nle_project.clips):
+                    raw_nm = str(self.nle_project.clips[sel_ref[1]].get("name", "")).strip()
+                    if raw_nm and raw_nm != stem[:28] and not raw_nm.startswith("Clip "):
+                        clip_title = raw_nm
+            elif hasattr(self, "davinci_timeline") and self.davinci_timeline.selected_ref and self.davinci_timeline.selected_ref[0] in ("clip", "V1_clip", "A1_clip"):
+                sel_idx = self.davinci_timeline.selected_ref[1] + 1
+                if hasattr(self, "nle_project") and 0 <= self.davinci_timeline.selected_ref[1] < len(self.nle_project.clips):
+                    raw_nm = str(self.nle_project.clips[self.davinci_timeline.selected_ref[1]].get("name", "")).strip()
+                    if raw_nm and raw_nm != stem[:28] and not raw_nm.startswith("Clip "):
+                        clip_title = raw_nm
+
+            effective_name = c_name or clip_title
+            if effective_name:
+                preview = f"معاينة: {effective_name}{ext}" if is_ar else f"Preview: {effective_name}{ext}"
+            else:
+                preview = f"معاينة: {stem}_clip{sel_idx}_styled{ext}" if is_ar else f"Preview: {stem}_clip{sel_idx}_styled{ext}"
+        else:
+            if c_name:
+                preview = f"معاينة: {c_name}{ext}" if is_ar else f"Preview: {c_name}{ext}"
+            else:
+                preview = f"معاينة: {stem}_styled{ext}" if is_ar else f"Preview: {stem}_styled{ext}"
+        self.lbl_export_name_preview.configure(text=preview)
 
     def export_selected_clip_only(self, clip_idx=None):
         if clip_idx is None:
@@ -133,7 +190,24 @@ class MasterExportMixin:
         self.trim_start_var.set(self._format_time(float(c.get("src_start", 0.0))))
         self.trim_end_var.set(self._format_time(float(c.get("src_end", 0.0))))
 
+        # Auto-prefill custom name from clip title if custom title exists and entry is currently empty
+        clip_custom_title = str(c.get("name", "")).strip()
+        stem_prefix = self.input_path.stem[:28] if getattr(self, "input_path", None) else ""
+        if clip_custom_title and clip_custom_title != stem_prefix and not clip_custom_title.startswith("Clip "):
+            current_entry_val = ""
+            if hasattr(self, "entry_export_custom_name") and hasattr(self.entry_export_custom_name, "get"):
+                current_entry_val = self.entry_export_custom_name.get().strip()
+            if not current_entry_val and hasattr(self, "export_custom_name_var"):
+                current_entry_val = self.export_custom_name_var.get().strip()
+            if not current_entry_val:
+                if hasattr(self, "entry_export_custom_name") and hasattr(self.entry_export_custom_name, "insert"):
+                    self.entry_export_custom_name.delete("1.0", "end")
+                    self.entry_export_custom_name.insert("1.0", clip_custom_title)
+                if hasattr(self, "export_custom_name_var"):
+                    self.export_custom_name_var.set(clip_custom_title)
+
         self._refresh_master_export_summary()
+        self._update_export_name_preview()
         if hasattr(self, "notebook") and hasattr(self, "tab_player"):
             try:
                 self.notebook.select(self.tab_player)
@@ -251,6 +325,7 @@ class MasterExportMixin:
             parts.append("📄 تفريغ نصي" if is_ar else "📄 Transcript")
 
         self.master_export_summary_var.set(" | ".join(parts))
+        self._update_export_name_preview()
 
     def _build_silence_config(self):
         if not hasattr(self, "trim_remove_silence_var") or not self.trim_remove_silence_var.get():
@@ -303,7 +378,7 @@ class MasterExportMixin:
 
         # 2. V4 Logo Watermarks (and extra logo tracks)
         v4_on = (not has_nle) or self.nle_project.track_enabled.get("V4", True)
-        if hasattr(self, "trim_logo_var") and self.trim_logo_var.get() and v4_on:
+        if (hasattr(self, "trim_logo_var") and self.trim_logo_var.get() and v4_on) or (has_nle and v4_on and bool(getattr(self.nle_project, "logo_items", []))):
             all_logos = self.nle_project.all_logo_items() if (has_nle and hasattr(self.nle_project, "all_logo_items")) else (self.nle_project.logo_items if has_nle else [])
             if all_logos:
                 valid_v4 = [
@@ -346,7 +421,7 @@ class MasterExportMixin:
 
         # 3. V3 Text+ Overlays (and extra text tracks)
         v3_on = (not has_nle) or self.nle_project.track_enabled.get("V3", True)
-        if hasattr(self, "trim_title_var") and self.trim_title_var.get() and v3_on:
+        if (hasattr(self, "trim_title_var") and self.trim_title_var.get() and v3_on) or (has_nle and v3_on and bool(getattr(self.nle_project, "text_items", []))):
             raw_items = self.nle_project.all_text_items() if (has_nle and hasattr(self.nle_project, "all_text_items")) else (self.nle_project.text_items if has_nle else self.video_branding_config.get("text_items", []))
             valid_items = [
                 dict(it) for it in raw_items
@@ -468,6 +543,17 @@ class MasterExportMixin:
         has_nle = hasattr(self, "nle_project") and bool(self.nle_project.clips)
         a1_muted = has_nle and (not self.nle_project.track_enabled.get("A1", True))
         export_audio_items = []
+
+        # Auto-enable overlays and timeline options whenever user work exists on timeline
+        if has_nle and (getattr(self.nle_project, "media_items", None) or getattr(self.nle_project, "text_items", None) or getattr(self.nle_project, "logo_items", None)):
+            if hasattr(self, "export_opt_overlays_var"):
+                self.export_opt_overlays_var.set(True)
+            inc_overlays = True
+
+        if has_nle and (len(self.nle_project.clips) > 1 or self.nle_project.has_timeline_cuts_or_clip_fx()):
+            if hasattr(self, "export_opt_timeline_var"):
+                self.export_opt_timeline_var.set(True)
+            inc_timeline = True
         if has_nle and self.nle_project.track_enabled.get("A2", True):
             export_audio_items = [
                 copy.deepcopy(it) for it in getattr(self.nle_project, "audio_items", [])
@@ -657,6 +743,39 @@ class MasterExportMixin:
                     title_cfg = {"enabled": True, "text_items": shifted_texts}
                 else:
                     title_cfg = None
+        elif (start_seconds > 0) and not use_nle_clips:
+            # Single manual trim with -ss start_seconds
+            t_shift = float(start_seconds)
+            max_d = float(dur_seconds) if dur_seconds is not None else 999999.0
+            def _shift_manual(items_list):
+                if not items_list:
+                    return None
+                shifted = []
+                for it in items_list:
+                    if not it.get("enabled", True):
+                        continue
+                    if it.get("full_duration", False):
+                        shifted.append(copy.deepcopy(it))
+                        continue
+                    s = float(it.get("start_sec", 0.0) or 0.0)
+                    e = float(it.get("end_sec", 0.0) or (s + 5.0))
+                    if e > t_shift and s < (t_shift + max_d):
+                        new_it = copy.deepcopy(it)
+                        new_it["start_sec"] = max(0.0, s - t_shift)
+                        new_it["end_sec"] = min(max_d, e - t_shift)
+                        shifted.append(new_it)
+                return shifted if shifted else None
+
+            if media_overlays:
+                media_overlays = _shift_manual(media_overlays)
+            if logo_items:
+                logo_items = _shift_manual(logo_items)
+            if title_cfg and "text_items" in title_cfg and isinstance(title_cfg["text_items"], list):
+                shifted_texts = _shift_manual(title_cfg["text_items"])
+                if shifted_texts:
+                    title_cfg = {"enabled": True, "text_items": shifted_texts}
+                else:
+                    title_cfg = None
 
         color_cfg = configs["color_cfg"] if inc_color else None
         silence_cfg = self._build_silence_config() if inc_silence else None
@@ -756,6 +875,21 @@ class MasterExportMixin:
         self.progress.configure(mode="determinate", maximum=100, value=0)
         self.progress_var.set(self.text("progress_detail", current=0, total=1, file_percent=0, overall_percent=0, remaining_percent=100, elapsed="00:00", eta=self.text("estimating")))
 
+        # Resolve custom export name on the main thread safely
+        custom_export_name = ""
+        if hasattr(self, "entry_export_custom_name") and hasattr(self.entry_export_custom_name, "get"):
+            custom_export_name = self.entry_export_custom_name.get().strip()
+        if not custom_export_name and hasattr(self, "export_custom_name_var"):
+            custom_export_name = self.export_custom_name_var.get().strip()
+
+        if not custom_export_name and is_clip_only and selected_clip:
+            c_nm = str(selected_clip.get("name", "")).strip()
+            stem_prefix = self.input_path.stem[:28] if self.input_path else ""
+            if c_nm and c_nm != stem_prefix and not c_nm.startswith("Clip "):
+                custom_export_name = c_nm
+
+        custom_export_name = re.sub(r'[\\/*?:"<>|]', '_', custom_export_name).strip()
+
         self.worker = threading.Thread(
             target=self._run_master_export,
             args=(
@@ -783,6 +917,7 @@ class MasterExportMixin:
                 is_batch_separate,
                 export_audio_items,
                 a1_muted,
+                custom_export_name,
             ),
             daemon=True,
         )
@@ -814,6 +949,7 @@ class MasterExportMixin:
         is_batch_separate=False,
         export_audio_items=None,
         a1_muted=False,
+        custom_export_name="",
     ):
         export_audio_items = export_audio_items or []
         a1_muted = bool(a1_muted)
@@ -903,6 +1039,13 @@ class MasterExportMixin:
                         self.messages.put("\n__CANCELED__")
                         return
 
+                    c_title = str(c_clip.get("name", "")).strip()
+                    c_title_clean = re.sub(r'[\\/*?:"<>|]', '_', c_title).strip()
+                    custom_base = str(custom_export_name or "").strip()
+                    if not custom_base and hasattr(self, "export_custom_name_var"):
+                        custom_base = self.export_custom_name_var.get().strip()
+                    custom_base = re.sub(r'[\\/*?:"<>|]', '_', custom_base).strip()
+
                     if c_clip.get("sub_clips"):
                         sub_clips_copy = copy.deepcopy(c_clip["sub_clips"])
                         tl_cur = 0.0
@@ -917,7 +1060,10 @@ class MasterExportMixin:
                         c_s0 = float(sub_clips_copy[0]["src_start"])
                         c_s1 = float(sub_clips_copy[-1]["src_end"])
                         pass_nle_clips = sub_clips_copy
-                        c_name = f"{stem}_clip{c_i+1:02d}_merged_{len(sub_clips_copy)}parts{target_ext}"
+                        if custom_base:
+                            c_name = f"{custom_base}_{c_i+1:02d}_merged_{len(sub_clips_copy)}parts{target_ext}"
+                        else:
+                            c_name = f"{stem}_clip{c_i+1:02d}_merged_{len(sub_clips_copy)}parts{target_ext}"
                     else:
                         c_s0 = float(c_clip.get("src_start", 0.0))
                         c_s1 = float(c_clip.get("src_end", 0.0))
@@ -929,7 +1075,16 @@ class MasterExportMixin:
                         sel_copy["tl_dur"] = c_dur
                         sel_copy["tl_end"] = c_dur
                         pass_nle_clips = [sel_copy]
-                        c_name = f"{stem}_clip{c_i+1:02d}_{convert.format_time_label(c_s0)}_to_{convert.format_time_label(c_s1)}{target_ext}"
+
+                        if custom_base:
+                            if c_title_clean and c_title_clean != stem[:28] and not c_title_clean.startswith("Clip "):
+                                c_name = f"{custom_base}_{c_i+1:02d}_{c_title_clean}{target_ext}"
+                            else:
+                                c_name = f"{custom_base}_مقطع_{c_i+1:02d}{target_ext}" if is_ar else f"{custom_base}_clip_{c_i+1:02d}{target_ext}"
+                        elif c_title_clean and c_title_clean != stem[:28] and not c_title_clean.startswith("Clip "):
+                            c_name = f"{stem}_{c_i+1:02d}_{c_title_clean}{target_ext}"
+                        else:
+                            c_name = f"{stem}_clip{c_i+1:02d}_{convert.format_time_label(c_s0)}_to_{convert.format_time_label(c_s1)}{target_ext}"
 
                     c_tl_start = float(c_clip.get("tl_start", 0.0))
                     c_tl_end = float(c_clip.get("tl_end", c_tl_start + c_dur))
@@ -978,12 +1133,60 @@ class MasterExportMixin:
 
                     self.messages.put(f"\n[Clip {c_i+1}/{total_clips}] " + (f"جاري تصدير المقطع #{c_i+1} ({c_dur:.1f} ثانية)..." if is_ar else f"Exporting clip #{c_i+1} ({c_dur:.1f}s)...") + "\n")
 
+                    _last_batch_sync = [0.0]
+                    _smoothed_b_rem = [None]
+                    self._master_export_rendering = True
+
                     def _c_prog(pct, cur_s, tot_s, ci=c_i):
-                        if self._progress_request:
-                            base = (ci / float(total_clips)) * 100.0
-                            chunk = (1.0 / float(total_clips)) * pct
-                            eff_pct = min(99, int(base + chunk))
-                            self._progress_request(ci, total_clips, c_out_path, eff_pct)
+                        now_wall = time.monotonic()
+                        cur_v = max(0.0, float(cur_s or 0.0))
+                        tot_v = max(0.1, float(tot_s or 1.0))
+                        clip_p = max(0, min(100, int((cur_v / tot_v) * 100))) if tot_v > 0 else int(pct)
+
+                        base_p = (ci / float(total_clips)) * 100.0
+                        chunk_p = (1.0 / float(total_clips)) * clip_p
+                        eff_pct = min(99, int(base_p + chunk_p))
+
+                        if now_wall - _last_batch_sync[0] >= 0.25:
+                            _last_batch_sync[0] = now_wall
+                            elapsed_s = max(0.1, now_wall - getattr(self, "run_started_at", now_wall))
+                            raw_rem = None
+                            if eff_pct > 0 and elapsed_s >= 0.8:
+                                raw_rem = max(0.0, (100.0 - eff_pct) * (elapsed_s / float(eff_pct)))
+                            elif cur_v > 0.05 and elapsed_s >= 0.8:
+                                clip_spd = cur_v / elapsed_s
+                                if clip_spd > 0.001:
+                                    clip_rem = max(0.0, (tot_v - cur_v) / clip_spd)
+                                    clips_left = max(0, total_clips - (ci + 1))
+                                    raw_rem = clip_rem + clips_left * (tot_v / clip_spd)
+
+                            if raw_rem is not None:
+                                if _smoothed_b_rem[0] is not None and abs(_smoothed_b_rem[0] - raw_rem) < 300:
+                                    _smoothed_b_rem[0] = 0.85 * _smoothed_b_rem[0] + 0.15 * raw_rem
+                                else:
+                                    _smoothed_b_rem[0] = raw_rem
+                                eta_text = self._format_seconds(_smoothed_b_rem[0])
+                            else:
+                                eta_text = self.text("estimating")
+
+                            el_text = self._format_seconds(elapsed_s)
+
+                            def _sync_b_ui(p=eff_pct, cp=clip_p, cur_idx=ci+1, el=el_text, et=eta_text):
+                                try:
+                                    self.progress.configure(value=p)
+                                    self.progress_var.set(
+                                        self.text("progress_detail_multi", current=cur_idx, total=total_clips, file_percent=cp, overall_percent=p, remaining_percent=100-p, elapsed=el, eta=et)
+                                    )
+                                    if hasattr(self, "master_export_summary_var"):
+                                        s_msg = f"⏳ مقطع {cur_idx} من {total_clips} ({cp}%) | الإجمالي: {p}% | المنقضي: {el} | المتبقي: {et}" if is_ar else f"⏳ Clip {cur_idx}/{total_clips} ({cp}%) | Total: {p}% | Elapsed: {el} | Remaining: {et}"
+                                        self.master_export_summary_var.set(s_msg)
+                                    if hasattr(self, "btn_master_export") and self.btn_master_export:
+                                        b_msg = f"🛑 إلغاء ({cur_idx}/{total_clips} - {p}%)" if is_ar else f"🛑 Cancel ({cur_idx}/{total_clips} - {p}%)"
+                                        self.btn_master_export.configure(text=b_msg)
+                                except Exception:
+                                    pass
+
+                            self.after(0, _sync_b_ui)
 
                     c_res = convert.export_styled_video(
                         video_path=self.input_path,
@@ -1017,6 +1220,10 @@ class MasterExportMixin:
                         self.messages.put(f"[Clip {c_i+1}/{total_clips}] Saved: {Path(c_res).name}\n")
 
                 if exported_results:
+                    self.output_dir = out_dir
+                    self._last_exported_file = Path(exported_results[0])
+                    self._last_exported_dir = out_dir
+                    self._last_batch_count = len(exported_results)
                     self.messages.put(f"\n[Batch Export] " + (f"تم تصدير {len(exported_results)} مقاطع بنجاح في: {out_dir}" if is_ar else f"Successfully exported {len(exported_results)} clips to: {out_dir}") + "\n")
                     self.messages.put("\n__DONE__")
                 else:
@@ -1024,55 +1231,75 @@ class MasterExportMixin:
             except Exception as exc:
                 self.messages.put(f"\n[Batch Export] Error: {exc}\n")
                 self.messages.put("\n__FAILED__")
+            finally:
+                self._master_export_rendering = False
             return
 
         # 2. Output file naming
-        mod_tags = []
-        if scope_tag:
-            mod_tags.append(scope_tag)
-        if aspect_ratio != "original":
-            mod_tags.append(aspect_ratio.replace(":", "x"))
-        if (not scope_tag) and nle_clips and len(nle_clips) > 1:
-            mod_tags.append(f"{len(nle_clips)}clips")
-        if silence_cfg and silence_cfg.get("enabled"):
-            mod_tags.append("silence_cut")
-        trans_cfg = self.video_branding_config.get("transitions_config")
-        if trans_cfg and trans_cfg.get("enabled"):
-            mod_tags.append("transitions")
-        if color_cfg and not is_color_neutral(color_cfg):
-            mod_tags.append("color")
-        if media_overlays or logo_cfg or logo_items or title_cfg:
-            mod_tags.append("styled")
-        if active_sub_cfg and active_sub_cfg.get("enabled"):
-            mod_tags.append("subs")
-        if inc_transcript:
-            mod_tags.append("transcript")
-        if video_codec == "libx265":
-            mod_tags.append("hevc")
-        if quality in ("Smart Compress", "smart_compress"):
-            mod_tags.append("compressed")
-        elif quality in ("High Compress", "high_compress"):
-            mod_tags.append("mini")
+        c_val = str(custom_export_name or "").strip()
+        if not c_val:
+            custom_name = getattr(self, "export_custom_name_var", None)
+            c_val = custom_name.get().strip() if custom_name else ""
+        c_val = re.sub(r'[\\/*?:"<>|]', '_', c_val).strip()
 
-        tag_str = "_" + "_".join(mod_tags) if mod_tags else "_export"
-        if dur_seconds is not None:
-            tag_str += f"_{convert.format_time_label(start_seconds)}_to_{convert.format_time_label(start_seconds + dur_seconds)}"
+        trans_cfg = self.video_branding_config.get("transitions_config") if getattr(self, "video_branding_config", None) else None
 
-        name = f"{stem}{tag_str}{target_ext}"
+        if c_val:
+            name = f"{c_val}{target_ext}"
+        else:
+            mod_tags = []
+            if scope_tag:
+                mod_tags.append(scope_tag)
+            if aspect_ratio != "original":
+                mod_tags.append(aspect_ratio.replace(":", "x"))
+            if (not scope_tag) and nle_clips and len(nle_clips) > 1:
+                mod_tags.append(f"{len(nle_clips)}clips")
+            if silence_cfg and silence_cfg.get("enabled"):
+                mod_tags.append("silence_cut")
+            if trans_cfg and trans_cfg.get("enabled"):
+                mod_tags.append("transitions")
+            if color_cfg and not is_color_neutral(color_cfg):
+                mod_tags.append("color")
+            if media_overlays or logo_cfg or logo_items or title_cfg:
+                mod_tags.append("styled")
+            if active_sub_cfg and active_sub_cfg.get("enabled"):
+                mod_tags.append("subs")
+            if inc_transcript:
+                mod_tags.append("transcript")
+            if video_codec == "libx265":
+                mod_tags.append("hevc")
+            if quality in ("Smart Compress", "smart_compress"):
+                mod_tags.append("compressed")
+            elif quality in ("High Compress", "high_compress"):
+                mod_tags.append("mini")
+
+            tag_str = "_" + "_".join(mod_tags) if mod_tags else "_export"
+            if dur_seconds is not None:
+                tag_str += f"_{convert.format_time_label(start_seconds)}_to_{convert.format_time_label(start_seconds + dur_seconds)}"
+
+            name = f"{stem}{tag_str}{target_ext}"
+
         output_path = convert.unique_output_path(out_dir / name)
 
         try:
             _last_render_playhead_sync = [0.0]
+            _last_ui_sync = [0.0]
+            _smoothed_export_rem = [None]
             _render_tl_base = float(start_seconds or 0.0)
+            self._master_export_rendering = True
 
             def _prog(pct, cur_s, tot_s):
-                if self._progress_request:
-                    base_off = 20 if (inc_transcript or inc_burn_subs) else 0
-                    eff_pct = base_off + int(pct * ((100 - base_off) / 100.0))
-                    self._progress_request(0, 1, self.input_path, eff_pct)
+                now_wall = time.monotonic()
+                cur_v = max(0.0, float(cur_s or 0.0))
+                tot_v = max(0.1, float(tot_s or 1.0))
+                calc_pct = max(0, min(100, int((cur_v / tot_v) * 100))) if tot_v > 0 else int(pct)
+                eff_pct = max(int(pct), calc_pct)
+
+                base_off = 20 if (inc_transcript or inc_burn_subs) else 0
+                if base_off > 0:
+                    eff_pct = base_off + int(eff_pct * ((100 - base_off) / 100.0))
 
                 # Zero-lag live timeline playhead visual follower during export
-                now_wall = time.monotonic()
                 if now_wall - _last_render_playhead_sync[0] >= 0.12:  # max ~8 updates/sec
                     _last_render_playhead_sync[0] = now_wall
                     target_tl_sec = _render_tl_base + float(cur_s or 0.0)
@@ -1080,6 +1307,45 @@ class MasterExportMixin:
                         self.after(0, lambda s=target_tl_sec: self._sync_render_playhead_safe(s))
                     except Exception:
                         pass
+
+                if now_wall - _last_ui_sync[0] >= 0.25:
+                    _last_ui_sync[0] = now_wall
+                    elapsed_s = max(0.1, now_wall - getattr(self, "run_started_at", now_wall))
+                    raw_rem = None
+                    if cur_v > 0.05 and elapsed_s >= 0.8:
+                        speed = cur_v / elapsed_s
+                        if speed > 0.001 and tot_v > cur_v:
+                            raw_rem = (tot_v - cur_v) / speed
+                    if raw_rem is None and eff_pct > 0 and elapsed_s >= 0.8:
+                        raw_rem = max(0.0, (100.0 - eff_pct) * (elapsed_s / float(eff_pct)))
+
+                    if raw_rem is not None:
+                        if _smoothed_export_rem[0] is not None and abs(_smoothed_export_rem[0] - raw_rem) < 300:
+                            _smoothed_export_rem[0] = 0.85 * _smoothed_export_rem[0] + 0.15 * raw_rem
+                        else:
+                            _smoothed_export_rem[0] = raw_rem
+                        eta_text = self._format_seconds(_smoothed_export_rem[0])
+                    else:
+                        eta_text = self.text("estimating")
+
+                    el_text = self._format_seconds(elapsed_s)
+
+                    def _sync_ui(p=eff_pct, el=el_text, et=eta_text):
+                        try:
+                            self.progress.configure(value=p)
+                            self.progress_var.set(
+                                self.text("progress_detail", file_percent=p, overall_percent=p, remaining_percent=100-p, elapsed=el, eta=et)
+                            )
+                            if hasattr(self, "master_export_summary_var"):
+                                s_msg = f"⏳ جاري التصدير: {p}% | المنقضي: {el} | المتبقي: {et}" if is_ar else f"⏳ Exporting: {p}% | Elapsed: {el} | Remaining: {et}"
+                                self.master_export_summary_var.set(s_msg)
+                            if hasattr(self, "btn_master_export") and self.btn_master_export:
+                                b_msg = f"🛑 إلغاء ({p}%)" if is_ar else f"🛑 Cancel ({p}%)"
+                                self.btn_master_export.configure(text=b_msg)
+                        except Exception:
+                            pass
+
+                    self.after(0, _sync_ui)
 
             result = convert.export_styled_video(
                 video_path=self.input_path,
@@ -1109,6 +1375,11 @@ class MasterExportMixin:
                 is_ar=is_ar,
             )
             if result:
+                out_file_p = Path(result)
+                self.output_dir = out_file_p.parent
+                self._last_exported_file = out_file_p
+                self._last_exported_dir = out_file_p.parent
+                self._last_batch_count = 1
                 self.messages.put(f"\n[Master Export] Saved: {result}\n")
                 self.messages.put("\n__DONE__")
             else:
@@ -1142,5 +1413,6 @@ class MasterExportMixin:
                 self.messages.put(f"\n[Master Export] Error: {exc}\n")
                 self.messages.put("\n__FAILED__")
         finally:
+            self._master_export_rendering = False
             sys.stdout = old_stdout
             sys.stderr = old_stderr

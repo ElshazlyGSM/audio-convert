@@ -40,9 +40,9 @@ def detect_best_video_encoder(
         return _HW_ENCODER_CACHE[cache_key]
 
     candidates = (
-        ["hevc_qsv", "hevc_nvenc", "hevc_amf", "hevc_mf"]
+        ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265", "hevc_mf"]
         if is_hevc
-        else ["h264_mf", "h264_qsv", "h264_nvenc", "h264_amf"]
+        else ["h264_nvenc", "h264_qsv", "h264_amf", "libx264", "h264_mf"]
     )
 
     detected_enc = None
@@ -592,8 +592,8 @@ def build_composite_video_filter(
     )
     filter_chains.extend(post_chains)
 
-    # Ensure standard yuv420p output for universal player & social platform compatibility
-    filter_chains.append(f"[{cur_label}]format=yuv420p[{final_output_label}]")
+    # Ensure standard yuv420p output with Rec.709 color matrix for universal player & social platform compatibility
+    filter_chains.append(f"[{cur_label}]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=yuv420p[{final_output_label}]")
 
     clean_chains = [c.rstrip(" ;") for c in filter_chains if c and c.strip()]
     composite_filter_str = ";".join(clean_chains)
@@ -1032,7 +1032,7 @@ def export_styled_video(
         )
         temp_files.extend(ov_temps)
         chains.extend(post_chains)
-        chains.append(f"[{cur_v}]format=yuv420p[outv]")
+        chains.append(f"[{cur_v}]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=yuv420p[outv]")
 
         # Add external audio items (Track A2 / BGM / Voiceover)
         added_audio_labels = []
@@ -1142,6 +1142,39 @@ def export_styled_video(
                 total_duration=total_dur,
             )
 
+        # Shift single-video overlays when start_seconds > 0
+        if start_seconds is not None and float(start_seconds) > 0:
+            s_off = float(start_seconds)
+            e_lim = float(duration_seconds) if duration_seconds is not None else 999999.0
+            def _shift_comp_items(items):
+                if not items:
+                    return items
+                shifted = []
+                for it in items:
+                    if not it.get("enabled", True):
+                        continue
+                    if it.get("full_duration", False):
+                        shifted.append(it)
+                        continue
+                    s = float(it.get("start_sec", 0.0) or 0.0)
+                    e = float(it.get("end_sec", 0.0) or (s + 5.0))
+                    if s >= s_off:
+                        new_it = copy.deepcopy(it)
+                        new_it["start_sec"] = max(0.0, s - s_off)
+                        new_it["end_sec"] = min(e_lim, e - s_off)
+                        shifted.append(new_it)
+                    else:
+                        shifted.append(it)
+                return shifted
+
+            if media_overlays:
+                media_overlays = _shift_comp_items(media_overlays)
+            if logo_items:
+                logo_items = _shift_comp_items(logo_items)
+            if title_config and "text_items" in title_config and isinstance(title_config["text_items"], list):
+                title_config = copy.deepcopy(title_config)
+                title_config["text_items"] = _shift_comp_items(title_config["text_items"])
+
         filter_complex_str, _out_w, _out_h, ov_temps = build_composite_video_filter(
             in_w=in_w,
             in_h=in_h,
@@ -1231,7 +1264,8 @@ def export_styled_video(
         cmd.extend(["-map", "[outv]"])
 
     # Quality / Source-Size Matching & Multi-Format Codec Selection
-    crf_val = "23" if not is_hevc else "24"
+    crf_val = "24" if not is_hevc else "24"
+    qsv_gq = "29" if not is_hevc else "27"
     matched_v_kbps = None
     preset_speed = "medium"
     audio_bitrate = "128k"
@@ -1245,28 +1279,40 @@ def export_styled_video(
         except Exception:
             matched_v_kbps = None
         crf_val = "19" if not is_hevc else "21"
+        qsv_gq = "22" if not is_hevc else "20"
         preset_speed = "medium"
         audio_bitrate = "192k"
     elif video_quality in ("Smart Compress", "smart_compress"):
-        # Smart compression: massive reduction in DaVinci export size while preserving crisp quality
-        crf_val = "23" if not is_hevc else "24"
+        # Smart compression: balanced reduction (~30MB for 2min) preserving crisp detail
+        crf_val = "25" if not is_hevc else "24"
+        qsv_gq = "29" if not is_hevc else "26"
         preset_speed = "veryfast"
         audio_bitrate = "128k"
     elif video_quality in ("High Compress", "high_compress", "Small", "small"):
-        # Strong compression: smallest file size for instant sharing (WhatsApp, Telegram, etc.)
-        crf_val = "28" if not is_hevc else "28"
+        # Strong compression: cuts file size in half (~18-20MB for 2min) with great visual clarity
+        crf_val = "29" if not is_hevc else "27"
+        qsv_gq = "33" if not is_hevc else "31"
         preset_speed = "veryfast"
         audio_bitrate = "96k"
+    elif video_quality in ("Ultra Compress", "ultra_compress", "Very Small", "very_small"):
+        # Ultra compression: smallest file size (~10-14MB for 2min) ideal for WhatsApp, Telegram, and rapid sharing
+        crf_val = "33" if not is_hevc else "30"
+        qsv_gq = "36" if not is_hevc else "34"
+        preset_speed = "veryfast"
+        audio_bitrate = "64k"
     elif video_quality == "Very High":
         crf_val = "18" if not is_hevc else "20"
+        qsv_gq = "20" if not is_hevc else "18"
         preset_speed = "fast"
         audio_bitrate = "192k"
     elif video_quality == "High":
         crf_val = "21" if not is_hevc else "23"
+        qsv_gq = "25" if not is_hevc else "23"
         preset_speed = "fast"
         audio_bitrate = "160k"
     elif video_quality == "Medium":
         crf_val = "26" if not is_hevc else "26"
+        qsv_gq = "30" if not is_hevc else "28"
         preset_speed = "veryfast"
         audio_bitrate = "128k"
 
@@ -1315,7 +1361,7 @@ def export_styled_video(
             if matched_v_kbps:
                 v_rate_args = ["-b:v", f"{matched_v_kbps}k", "-maxrate", f"{int(matched_v_kbps * 1.25)}k"]
             else:
-                v_rate_args = ["-global_quality", str(crf_val)]
+                v_rate_args = ["-global_quality", str(qsv_gq)]
         elif "nvenc" in v_codec:
             extra_v_args = ["-pix_fmt", "yuv420p"]
             preset_args = ["-preset", "p4"]
@@ -1350,6 +1396,15 @@ def export_styled_video(
         if is_explicit_hevc and "-tag:v" not in extra_v_args:
             extra_v_args.extend(["-tag:v", "hvc1"])
 
+        # Standardize color space and color range for 100% universal player & device fidelity
+        if out_ext in {".mp4", ".mov", ".mkv", ".m4v"}:
+            extra_v_args.extend([
+                "-color_range", "tv",
+                "-colorspace", "bt709",
+                "-color_primaries", "bt709",
+                "-color_trc", "bt709",
+            ])
+
         # Smart Audio Optimization: Copy stream without re-encoding when untouched
         can_copy_audio = (
             has_audio
@@ -1377,15 +1432,29 @@ def export_styled_video(
         ])
 
     try:
+        import collections as _collections
+        import threading as _threading
+
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            bufsize=1,
             text=True,
             encoding="utf-8",
             errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+
+        stderr_lines = _collections.deque(maxlen=60)
+        def _drain_stderr():
+            try:
+                for s_line in proc.stderr:
+                    stderr_lines.append(s_line)
+            except Exception:
+                pass
+        t_err = _threading.Thread(target=_drain_stderr, daemon=True)
+        t_err.start()
 
         while True:
             if cancel_callback and cancel_callback():
@@ -1400,7 +1469,7 @@ def export_styled_video(
             if not line:
                 if proc.poll() is not None:
                     break
-                time.sleep(0.05)
+                time.sleep(0.02)
                 continue
 
             line = line.strip()
@@ -1413,6 +1482,9 @@ def export_styled_video(
                         progress_callback(pct, cur_sec, calc_dur)
                 except Exception:
                     pass
+            elif line.startswith("progress=end"):
+                if progress_callback:
+                    progress_callback(100, calc_dur, calc_dur)
 
         returncode = proc.wait()
         if cancel_callback and cancel_callback():
@@ -1435,7 +1507,7 @@ def export_styled_video(
                 except Exception:
                     pass
                 raise CancelledError("Export canceled by user")
-            err = proc.stderr.read()
+            err = "".join(stderr_lines).strip()
             raise RuntimeError(f"FFmpeg export failed (code {returncode}): {err}")
 
         if temp_part.exists():

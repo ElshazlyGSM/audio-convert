@@ -25,6 +25,9 @@ class BidiCanvasText(tk.Frame):
         font=("Segoe UI", 9),
         padx=5,
         pady=4,
+        single_line=False,
+        placeholder="",
+        placeholder_fg="#6e7681",
         **kwargs
     ):
         super().__init__(
@@ -45,6 +48,9 @@ class BidiCanvasText(tk.Frame):
         self.line_h = self.font.metrics("linespace") + 4
         self.pad_x = padx
         self.pad_y = pady
+        self.single_line = single_line
+        self.placeholder = placeholder
+        self.placeholder_fg = placeholder_fg
         self.max_display_lines = max(1, height)
 
         self.lines = [""]
@@ -57,7 +63,10 @@ class BidiCanvasText(tk.Frame):
         self._blink_visible = True
         self._blink_after_id = None
 
-        calc_h = self.line_h * self.max_display_lines + (self.pad_y * 2)
+        if self.single_line:
+            calc_h = max(28, self.line_h + (self.pad_y * 2))
+        else:
+            calc_h = self.line_h * self.max_display_lines + (self.pad_y * 2)
         self.canvas = tk.Canvas(
             self,
             bg=bg,
@@ -173,6 +182,23 @@ class BidiCanvasText(tk.Frame):
         
         # Calculate normalized selection range
         sel_range = self._get_normalized_selection()
+
+        # Draw placeholder if empty and not focused
+        is_empty = (not self.lines) or (len(self.lines) == 1 and not self.lines[0])
+        if not self._is_focused and is_empty and getattr(self, "placeholder", ""):
+            ph = self.placeholder
+            ph_ar = self._is_arabic(ph)
+            tx = (w - self.pad_x) if ph_ar else self.pad_x
+            anchor = "e" if ph_ar else "w"
+            y_center = self.pad_y + (self.line_h // 2)
+            self.canvas.create_text(
+                tx, y_center,
+                text=ph,
+                font=self.font,
+                fill=getattr(self, "placeholder_fg", "#6e7681"),
+                anchor=anchor,
+                tags="placeholder_item"
+            )
 
         for idx, line in enumerate(self.lines):
             is_ar = self._is_arabic(line)
@@ -354,6 +380,9 @@ class BidiCanvasText(tk.Frame):
         self._trigger_callbacks("KeyRelease")
 
     def _on_return(self, _event=None):
+        if getattr(self, "single_line", False):
+            self._trigger_callbacks("Return")
+            return "break"
         self._delete_selection()
         line = self.lines[self.cur_line]
         left = line[:self.cur_col]
@@ -470,7 +499,9 @@ class BidiCanvasText(tk.Frame):
         elif not is_shift:
             self.sel_anchor = None
 
-        if self.cur_line > 0:
+        if getattr(self, "single_line", False):
+            self.cur_col = 0
+        elif self.cur_line > 0:
             self.cur_line -= 1
             self.cur_col = min(self.cur_col, len(self.lines[self.cur_line]))
         self._blink_visible = True
@@ -484,7 +515,9 @@ class BidiCanvasText(tk.Frame):
         elif not is_shift:
             self.sel_anchor = None
 
-        if self.cur_line < len(self.lines) - 1:
+        if getattr(self, "single_line", False):
+            self.cur_col = len(self.lines[0]) if self.lines else 0
+        elif self.cur_line < len(self.lines) - 1:
             self.cur_line += 1
             self.cur_col = min(self.cur_col, len(self.lines[self.cur_line]))
         self._blink_visible = True
@@ -568,24 +601,26 @@ class BidiCanvasText(tk.Frame):
         return "break"
 
     def _on_ctrl_key(self, event):
-        # Keycode 65 = A / ش
-        # Keycode 67 = C / ؤ
-        # Keycode 86 = V / ر
-        # Keycode 88 = X / ء
-        kc = event.keycode
-        if kc == 65: # Select All
+        kc = getattr(event, "keycode", 0)
+        sym = getattr(event, "keysym", "").lower()
+        char = getattr(event, "char", "")
+        # Select All (Ctrl+A): keycode 65 on Windows, or keysym 'a', or ASCII '\x01'
+        if kc == 65 or sym == 'a' or char == '\x01':
             self.sel_anchor = (0, 0)
             self.cur_line = len(self.lines) - 1
             self.cur_col = len(self.lines[-1])
             self._redraw()
             return "break"
-        elif kc == 67: # Copy
+        # Copy (Ctrl+C): keycode 67 on Windows, or keysym 'c', or ASCII '\x03'
+        elif kc == 67 or sym == 'c' or char == '\x03':
             self._copy_to_clipboard()
             return "break"
-        elif kc == 88: # Cut
+        # Cut (Ctrl+X): keycode 88 on Windows, or keysym 'x', or ASCII '\x18'
+        elif kc == 88 or sym == 'x' or char == '\x18':
             self._cut_to_clipboard()
             return "break"
-        elif kc == 86: # Paste
+        # Paste (Ctrl+V): keycode 86 on Windows, or keysym 'v', or ASCII '\x16'
+        elif kc == 86 or sym == 'v' or char == '\x16':
             self._paste_from_clipboard()
             return "break"
 
@@ -617,8 +652,12 @@ class BidiCanvasText(tk.Frame):
         if not clip:
             return "break"
         self._delete_selection()
-        clip = clip.replace("\r\n", "\n").replace("\r", "\n")
-        clip_lines = clip.split("\n")
+        if getattr(self, "single_line", False):
+            clip = clip.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").strip()
+            clip_lines = [clip]
+        else:
+            clip = clip.replace("\r\n", "\n").replace("\r", "\n")
+            clip_lines = clip.split("\n")
         curr_line = self.lines[self.cur_line]
         left_txt = curr_line[:self.cur_col]
         right_txt = curr_line[self.cur_col:]
@@ -643,18 +682,29 @@ class BidiCanvasText(tk.Frame):
         self._trigger_callbacks("KeyRelease")
         return "break"
 
-    # --- API Compatibility with tk.Text ---
+    # --- API Compatibility with tk.Text / ttk.Entry ---
     def get(self, *args):
+        if getattr(self, "single_line", False):
+            return self.lines[0] if self.lines else ""
         return "\n".join(self.lines)
 
     def insert(self, _pos, text):
-        text = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
-        self.lines = text.split("\n") if text else [""]
+        text = str(text or "")
+        if getattr(self, "single_line", False):
+            text = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+            self.lines = [text]
+        else:
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
+            self.lines = text.split("\n") if text else [""]
         self.cur_line = 0
-        self.cur_col = 0
+        self.cur_col = len(self.lines[0])
         self.sel_anchor = None
         self._redraw()
         self._trigger_callbacks("KeyRelease")
+
+    def set_text(self, text):
+        self.delete("1.0", "end")
+        self.insert("1.0", text)
 
     def delete(self, *args):
         self.lines = [""]
@@ -663,6 +713,9 @@ class BidiCanvasText(tk.Frame):
         self.sel_anchor = None
         self._redraw()
         self._trigger_callbacks("KeyRelease")
+
+    def clear(self):
+        self.delete("1.0", "end")
 
     def focus_set(self):
         self.canvas.focus_set()

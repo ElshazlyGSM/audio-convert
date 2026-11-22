@@ -356,16 +356,23 @@ class VideoBrandingDialog(tk.Toplevel):
         self.bg_map = {disp: k for k, disp in bg_vals}
         self.bg_rev = {k: disp for k, disp in bg_vals}
 
+        bg_col_frame = ttk.Frame(editor_frame)
+        bg_col_frame.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=4)
+        bg_col_frame.columnconfigure(0, weight=1)
+
         self.cur_bg_combo_var = tk.StringVar()
         self.combo_cur_bg = ttk.Combobox(
-            editor_frame,
+            bg_col_frame,
             textvariable=self.cur_bg_combo_var,
             values=[b[1] for b in bg_vals],
             state="readonly",
-            width=18,
+            width=15,
         )
-        self.combo_cur_bg.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=4)
+        self.combo_cur_bg.grid(row=0, column=0, sticky="ew", padx=(0, 2))
         self.combo_cur_bg.bind("<<ComboboxSelected>>", lambda _e: self._on_cur_text_edited())
+
+        self.btn_eye_bg = ttk.Button(bg_col_frame, text="🖌️", width=2, command=self._pick_eye_bg)
+        self.btn_eye_bg.grid(row=0, column=1)
 
         ttk.Label(editor_frame, text=self.app.text("branding_title_color")).grid(row=1, column=2, sticky="w", padx=(0, 6), pady=4)
 
@@ -376,16 +383,23 @@ class VideoBrandingDialog(tk.Toplevel):
         self.fg_map = {disp: k for k, disp in fg_vals}
         self.fg_rev = {k: disp for k, disp in fg_vals}
 
+        fg_col_frame = ttk.Frame(editor_frame)
+        fg_col_frame.grid(row=1, column=3, sticky="ew", pady=4)
+        fg_col_frame.columnconfigure(0, weight=1)
+
         self.cur_fg_combo_var = tk.StringVar()
         self.combo_cur_fg = ttk.Combobox(
-            editor_frame,
+            fg_col_frame,
             textvariable=self.cur_fg_combo_var,
             values=[f[1] for f in fg_vals],
             state="readonly",
-            width=18,
+            width=15,
         )
-        self.combo_cur_fg.grid(row=1, column=3, sticky="ew", pady=4)
+        self.combo_cur_fg.grid(row=0, column=0, sticky="ew", padx=(0, 2))
         self.combo_cur_fg.bind("<<ComboboxSelected>>", lambda _e: self._on_cur_text_edited())
+
+        self.btn_eye_fg = ttk.Button(fg_col_frame, text="🖌️", width=2, command=self._pick_eye_fg)
+        self.btn_eye_fg.grid(row=0, column=1)
 
         # Row 3: Font Size
         ttk.Label(editor_frame, text=("حجم الخط:" if self.is_ar else "Font Size:")).grid(row=2, column=0, sticky="w", padx=(0, 6), pady=4)
@@ -444,10 +458,12 @@ class VideoBrandingDialog(tk.Toplevel):
         self.cur_text_enabled_var.set(item.get("enabled", True))
         self.cur_text_content_var.set(item.get("text", ""))
 
-        bg_label = self.bg_rev.get(item.get("bg_color", "black"), "")
+        cur_bg = item.get("bg_color", "black")
+        bg_label = self.bg_rev.get(cur_bg, cur_bg if str(cur_bg).startswith("#") else "")
         self.cur_bg_combo_var.set(bg_label)
 
-        fg_label = self.fg_rev.get(item.get("text_color", "white"), "")
+        cur_fg = item.get("text_color", "white")
+        fg_label = self.fg_rev.get(cur_fg, cur_fg if str(cur_fg).startswith("#") else "")
         self.cur_fg_combo_var.set(fg_label)
 
         self.cur_font_size_var.set(item.get("font_size", 34))
@@ -460,14 +476,34 @@ class VideoBrandingDialog(tk.Toplevel):
             self._load_active_text_into_ui()
             self._update_preview()
 
+    def _pick_eye_bg(self):
+        def _on_picked(hex_col):
+            if 0 <= self.current_text_index < len(self.text_items):
+                self.text_items[self.current_text_index]["bg_color"] = hex_col
+                self.cur_bg_combo_var.set(hex_col)
+                self._update_preview()
+        if hasattr(self.app, "_pick_color_with_eyedropper"):
+            self.app._pick_color_with_eyedropper(_on_picked)
+
+    def _pick_eye_fg(self):
+        def _on_picked(hex_col):
+            if 0 <= self.current_text_index < len(self.text_items):
+                self.text_items[self.current_text_index]["text_color"] = hex_col
+                self.cur_fg_combo_var.set(hex_col)
+                self._update_preview()
+        if hasattr(self.app, "_pick_color_with_eyedropper"):
+            self.app._pick_color_with_eyedropper(_on_picked)
+
     def _on_cur_text_edited(self):
         if not (0 <= self.current_text_index < len(self.text_items)):
             return
         item = self.text_items[self.current_text_index]
         item["enabled"] = bool(self.cur_text_enabled_var.get())
         item["text"] = self.cur_text_content_var.get()
-        item["bg_color"] = self.bg_map.get(self.cur_bg_combo_var.get(), "black")
-        item["text_color"] = self.fg_map.get(self.cur_fg_combo_var.get(), "white")
+        cbg = self.cur_bg_combo_var.get()
+        item["bg_color"] = self.bg_map.get(cbg, cbg if str(cbg).startswith("#") else "black")
+        cfg = self.cur_fg_combo_var.get()
+        item["text_color"] = self.fg_map.get(cfg, cfg if str(cfg).startswith("#") else "white")
         item["font_size"] = int(self.cur_font_size_var.get())
         self._update_preview()
 
