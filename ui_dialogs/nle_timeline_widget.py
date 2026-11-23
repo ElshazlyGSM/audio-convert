@@ -3372,13 +3372,104 @@ class DaVinciTimelinePanel(ttk.Frame):
             if not self._undo_pushed_for_drag:
                 self.nle.push_undo()
                 self._undo_pushed_for_drag = True
+
+            # Calculate earliest start time across all selected items to prevent pushing items < 0.0
+            min_s0 = None
+            items_bounds = {}
+            tot_dur = self.nle.total_duration or 10.0
+
+            for sel_k, sel_i in self.selected_items:
+                s0, e0 = None, None
+                if sel_k in ("clip", "V1_clip", "A1_clip"):
+                    if 0 <= sel_i < len(self.nle.clips):
+                        cl = self.nle.clips[sel_i]
+                        if sel_k == "A1_clip":
+                            s0 = self._drag_multi_origins.get((sel_k, sel_i), float(cl.get("audio_tl_start", cl["tl_start"])))
+                            dur = float(cl.get("audio_tl_dur", cl.get("tl_dur", cl["src_end"] - cl["src_start"])))
+                            e0 = s0 + dur
+                        else:
+                            s0 = self._drag_multi_origins.get((sel_k, sel_i), float(cl["tl_start"]))
+                            dur = float(cl.get("tl_dur", cl["src_end"] - cl["src_start"]))
+                            e0 = s0 + dur
+                else:
+                    t_list = self.nle.get_track_list(sel_k)
+                    if 0 <= sel_i < len(t_list):
+                        it = t_list[sel_i]
+                        orig_pair = self._drag_multi_origins.get((sel_k, sel_i))
+                        if orig_pair:
+                            s0, e0 = orig_pair
+                        else:
+                            s0 = 0.0 if it.get("full_duration") else float(it.get("start_sec", 0.0))
+                            e0 = tot_dur if it.get("full_duration") else float(it.get("end_sec", tot_dur))
+                if s0 is not None and e0 is not None:
+                    items_bounds[(sel_k, sel_i)] = (s0, e0)
+                    if min_s0 is None or s0 < min_s0:
+                        min_s0 = s0
+
+            # Clamp dt_sec so no item goes before 0.0 (preserving relative spacing)
+            if min_s0 is not None:
+                dt_sec = max(-min_s0, dt_sec)
+
+            snapped_dt = dt_sec
+            self._snap_guide_sec = None
+
+            # Magnet Snapping for Multi-Item Movement
+            if getattr(self, "snap_enabled", True) and items_bounds:
+                best_dist = float("inf")
+                best_guide = None
+                best_snap_dt = None
+
+                # Test handle item first if present, then all other items
+                items_order = []
+                if self._drag_target and self._drag_target in items_bounds:
+                    items_order.append(self._drag_target)
+                for it_ref in items_bounds:
+                    if it_ref not in items_order:
+                        items_order.append(it_ref)
+
+                for it_ref in items_order:
+                    s0, e0 = items_bounds[it_ref]
+                    is_primary = (it_ref == self._drag_target)
+
+                    # 1. Test start edge snap
+                    cand_s = s0 + dt_sec
+                    snap_s, guide_s = self._snap_time(cand_s, ignore_ref=self.selected_items)
+                    if guide_s is not None:
+                        dist = abs(cand_s - guide_s)
+                        effective_dist = dist * 0.85 if is_primary else dist
+                        cand_dt = guide_s - s0
+                        # Ensure candidate snap doesn't push any item < 0.0
+                        if min_s0 is None or (min_s0 + cand_dt >= -0.001):
+                            if effective_dist < best_dist:
+                                best_dist = effective_dist
+                                best_guide = guide_s
+                                best_snap_dt = cand_dt
+
+                    # 2. Test end edge snap
+                    cand_e = e0 + dt_sec
+                    snap_e, guide_e = self._snap_time(cand_e, ignore_ref=self.selected_items)
+                    if guide_e is not None:
+                        dist = abs(cand_e - guide_e)
+                        effective_dist = dist * 0.85 if is_primary else dist
+                        cand_dt = guide_e - e0
+                        # Ensure candidate snap doesn't push any item < 0.0
+                        if min_s0 is None or (min_s0 + cand_dt >= -0.001):
+                            if effective_dist < best_dist:
+                                best_dist = effective_dist
+                                best_guide = guide_e
+                                best_snap_dt = cand_dt
+
+                if best_snap_dt is not None:
+                    snapped_dt = best_snap_dt
+                    self._snap_guide_sec = best_guide
+
             for sel_k, sel_i in self.selected_items:
                 if sel_k in ("clip", "V1_clip", "A1_clip"):
                     if 0 <= sel_i < len(self.nle.clips):
                         cl = self.nle.clips[sel_i]
                         if sel_k == "A1_clip":
                             orig_a_tl = self._drag_multi_origins.get((sel_k, sel_i), float(cl.get("audio_tl_start", cl["tl_start"])))
-                            cl["audio_tl_start"] = round(max(0.0, orig_a_tl + dt_sec), 3)
+                            cl["audio_tl_start"] = round(max(0.0, orig_a_tl + snapped_dt), 3)
                             if "audio_tl_dur" not in cl:
                                 cl["audio_tl_dur"] = float(cl.get("tl_dur", cl["src_end"] - cl["src_start"]))
                         elif sel_k == "V1_clip":
@@ -3388,13 +3479,13 @@ class DaVinciTimelinePanel(ttk.Frame):
                                 cl["audio_src_start"] = float(cl["src_start"])
                                 cl["audio_src_end"] = float(cl["src_end"])
                             orig_tl = self._drag_multi_origins.get((sel_k, sel_i), float(cl["tl_start"]))
-                            cl["tl_start"] = round(max(0.0, orig_tl + dt_sec), 3)
+                            cl["tl_start"] = round(max(0.0, orig_tl + snapped_dt), 3)
                         else:  # "clip" (linked)
                             orig_tl = self._drag_multi_origins.get((sel_k, sel_i), float(cl["tl_start"]))
-                            cl["tl_start"] = round(max(0.0, orig_tl + dt_sec), 3)
+                            cl["tl_start"] = round(max(0.0, orig_tl + snapped_dt), 3)
                             if cl.get("audio_tl_start") is not None:
                                 orig_a_tl = getattr(self, "_drag_multi_audio_origins", {}).get((sel_k, sel_i), float(cl["audio_tl_start"]))
-                                cl["audio_tl_start"] = round(max(0.0, orig_a_tl + dt_sec), 3)
+                                cl["audio_tl_start"] = round(max(0.0, orig_a_tl + snapped_dt), 3)
                 else:
                     t_list = self.nle.get_track_list(sel_k)
                     if 0 <= sel_i < len(t_list):
@@ -3403,7 +3494,7 @@ class DaVinciTimelinePanel(ttk.Frame):
                         if orig_pair:
                             s0, e0 = orig_pair
                             span = max(0.2, e0 - s0)
-                            new_s = max(0.0, s0 + dt_sec)
+                            new_s = max(0.0, s0 + snapped_dt)
                             it["full_duration"] = False
                             it["start_sec"] = round(new_s, 2)
                             it["end_sec"] = round(new_s + span, 2)
