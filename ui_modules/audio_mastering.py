@@ -266,6 +266,10 @@ class AudioMasteringMixin:
                     progress_callback=prog_cb,
                     cancel_callback=self._operation_canceled,
                 )
+                if results:
+                    self._last_exported_file = Path(results[0])
+                    self._last_exported_dir = self.output_dir
+                    self._last_batch_count = len(results)
                 self.messages.put(f"\nMastering & Boost completed! Saved {len(results)} files in {self.output_dir}\n")
                 self.messages.put("\n__DONE__")
             except Exception as exc:

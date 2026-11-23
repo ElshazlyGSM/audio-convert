@@ -368,6 +368,7 @@ class PlaybackSyncMixin:
             target_ms = int(max(0.0, src_sec) * 1000)
             self._playback_start_src_sec = src_sec
             self._playback_start_wall_ts = time.monotonic()
+            self._vlc_last_set_time_ms = target_ms
             self._playback_audio_started = False
             self._playback_seek_pending = True if src_sec > 0.05 else False
             self._vlc_last_ms = None
@@ -378,8 +379,6 @@ class PlaybackSyncMixin:
             except Exception:
                 pass
             self.media_player.play()
-            if src_sec > 0.05:
-                self._seek_loaded_player(src_sec * 1000)
             self._apply_active_clip_playback_fx(clip)
             self.after(50, lambda c=clip: self._apply_active_clip_playback_fx(c))
             self.after(160, lambda c=clip: self._apply_active_clip_playback_fx(c))
@@ -601,49 +600,22 @@ class PlaybackSyncMixin:
             target_ms = int((start_s if start_s is not None else 0.0) * 1000)
 
             # Check if VLC time is stale / pre-seek
-            is_stale_time = bool(start_s is not None and start_s > 0.5 and current_ms < (target_ms - 350))
+            is_stale_time = bool(start_s is not None and start_s > 0.5 and current_ms < (target_ms - 250))
 
-            # 1. Enforce seek and hold playhead until VLC reaches target_ms
-            if is_stale_time:
-                now_seek = time.monotonic()
-                last_retry = getattr(self, "_last_seek_retry_ts", 0.0)
-                if now_seek - last_retry > 0.08:
-                    self._last_seek_retry_ts = now_seek
-                    try:
-                        self.media_player.set_time(target_ms)
-                    except Exception:
-                        pass
-                src_now = start_s
-            elif seek_pending:
-                if abs(current_ms - target_ms) <= 120 or (start_s is None and current_ms <= 120):
-                    self._playback_seek_pending = False
-                    seek_pending = False
-                elif current_ms < target_ms - 250 or current_ms > target_ms + 1000:
-                    now_seek = time.monotonic()
-                    last_retry = getattr(self, "_last_seek_retry_ts", 0.0)
-                    if now_seek - last_retry > 0.08:
-                        self._last_seek_retry_ts = now_seek
-                        try:
-                            self.media_player.set_time(target_ms)
-                        except Exception:
-                            pass
+            if is_stale_time or seek_pending:
+                # Hold playhead firmly pinned to start position while VLC decodes first frame
                 src_now = start_s if start_s is not None else (current_ms / 1000.0)
+                if not is_stale_time or elapsed > 0.35:
+                    self._playback_seek_pending = False
             elif not audio_started:
-                # 2. Check if VLC audio has officially begun rendering beyond the start point
-                if (target_ms - 50 <= current_ms <= target_ms + 400) or (start_s is None and 10 < current_ms < 400):
+                # Wait for VLC audio engine to advance past start point
+                if current_ms >= (target_ms - 50) or elapsed > 0.35:
                     self._playback_audio_started = True
                     self._vlc_last_ms = current_ms
                     self._vlc_last_perf = now_perf
-                    self._vlc_smooth_sec = current_ms / 1000.0
-                    src_now = self._vlc_smooth_sec
-                elif elapsed > 0.40 and not is_stale_time:
-                    self._playback_audio_started = True
-                    self._vlc_last_ms = current_ms
-                    self._vlc_last_perf = now_perf
-                    self._vlc_smooth_sec = current_ms / 1000.0
+                    self._vlc_smooth_sec = max(start_s if start_s is not None else 0.0, current_ms / 1000.0)
                     src_now = self._vlc_smooth_sec
                 else:
-                    # Audio hardware is still buffering: lock playhead at exact start position!
                     src_now = start_s if start_s is not None else (current_ms / 1000.0)
             else:
                 last_ms = getattr(self, "_vlc_last_ms", None)

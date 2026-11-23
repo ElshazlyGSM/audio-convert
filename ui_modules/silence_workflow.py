@@ -706,6 +706,8 @@ class SilenceWorkflowMixin:
                             srt_out.write_text(convert.generate_srt_content(remapped), encoding="utf-8-sig")
                             self.messages.put(f"[Subtitles Synced] {srt_out}\n")
 
+                    self._last_exported_file = res_path
+                    self._last_exported_dir = out_dir
                     self.messages.put("\n" + self.text("silence_done_msg", filename=res_path.name) + "\n")
                 else:
                     def _batch_prog(curr, tot, path, pct=0):
@@ -726,6 +728,10 @@ class SilenceWorkflowMixin:
                         progress_callback=_batch_prog,
                         cancel_callback=self._operation_canceled,
                     )
+                    if results:
+                        self._last_exported_file = Path(results[0])
+                        self._last_exported_dir = out_dir
+                        self._last_batch_count = len(results)
                     self.messages.put(f"\nCompleted silence removal for {len(results)} files in {out_dir}\n")
 
                 self.messages.put("\n__DONE__")

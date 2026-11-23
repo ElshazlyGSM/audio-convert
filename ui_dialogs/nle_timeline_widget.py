@@ -2752,17 +2752,30 @@ class DaVinciTimelinePanel(ttk.Frame):
     # Mouse Interactions (Free Clip Dragging, Edge Trimming, Track [+] Buttons)
     # ------------------------------------------------------------------
     def _hit_test(self, mx: float, my: float) -> Tuple[Optional[Tuple[str, int]], str]:
-        # 1. Overlay tracks (V4, V3, V2, and extra tracks)
+        # 1. Check edges of currently selected items first (ensures multi-selection edge grab is lightning fast & 100% reliable)
+        if self.selected_items:
+            for kind, idx, x0, y0, x1, y1 in reversed(self._item_hit_boxes):
+                if (kind, idx) in self.selected_items:
+                    if (y0 - 4) <= my <= (y1 + 4):
+                        if (x1 - x0) >= 10:
+                            if abs(mx - x1) <= 13.0:
+                                return (kind, idx), "right"
+                            if abs(mx - x0) <= 13.0:
+                                return (kind, idx), "left"
+
+        # 2. Overlay tracks (V4, V3, V2, and extra tracks)
         for kind, idx, x0, y0, x1, y1 in reversed(self._item_hit_boxes):
-            if kind not in ("clip", "V1_clip", "A1_clip") and y0 <= my <= y1 and (x0 - 5) <= mx <= (x1 + 5):
-                if (x1 - x0) >= 12:
-                    if abs(mx - x0) <= 7:
+            if kind not in ("clip", "V1_clip", "A1_clip") and (y0 - 3) <= my <= (y1 + 3) and (x0 - 13) <= mx <= (x1 + 13):
+                is_sel = ((kind, idx) in self.selected_items) or (self.selected_ref == (kind, idx))
+                edge_tol = 13.0 if is_sel else 10.0
+                if (x1 - x0) >= 10:
+                    if abs(mx - x0) <= edge_tol:
                         return (kind, idx), "left"
-                    if abs(mx - x1) <= 7:
+                    if abs(mx - x1) <= edge_tol:
                         return (kind, idx), "right"
                 return (kind, idx), "body"
 
-        # 2. Video & Audio Clips (Track V1 / A1)
+        # 3. Video & Audio Clips (Track V1 / A1)
         clip_boxes = [box for box in self._item_hit_boxes if box[0] in ("clip", "V1_clip", "A1_clip")]
         if not clip_boxes:
             return None, "none"
@@ -2778,7 +2791,7 @@ class DaVinciTimelinePanel(ttk.Frame):
 
         clip_boxes.sort(key=lambda b: b[1])
         num_clips = len(clip_boxes)
-        EDGE_TOL = 8.0
+        EDGE_TOL = 12.0
 
         # Step 2a: Check EDGES across all clips with priority to boundaries
         for i, (_k, idx, x0, _y0, x1, _y1) in enumerate(clip_boxes):
@@ -2823,14 +2836,23 @@ class DaVinciTimelinePanel(ttk.Frame):
 
         return None, "none"
 
-    def _snap_time(self, raw_sec: float, ignore_ref: Optional[Union[Tuple, str]] = None) -> Tuple[float, Optional[float]]:
+    def _snap_time(self, raw_sec: float, ignore_ref: Optional[Union[Tuple, str, set, list]] = None) -> Tuple[float, Optional[float]]:
         if not getattr(self, "snap_enabled", True):
             return raw_sec, None
 
         tot_dur = max(0.3, self.nle.total_duration)
         _vw, tot_px = self._viewport_metrics()
-        # Increased magnetic snap radius (20 pixels on canvas, min 0.14 sec)
-        thresh_sec = max(0.14, 20.0 * (tot_dur / max(1.0, tot_px)))
+        # Cap snap threshold so it never exceeds 0.35s even during small window sizes
+        thresh_sec = max(0.12, min(0.35, 20.0 * (tot_dur / max(100.0, tot_px))))
+
+        ignored = set()
+        if ignore_ref:
+            if isinstance(ignore_ref, (set, list)):
+                ignored.update(ignore_ref)
+            elif isinstance(ignore_ref, tuple) and len(ignore_ref) == 2 and isinstance(ignore_ref[1], int):
+                ignored.add(ignore_ref)
+        if getattr(self, "selected_items", None) and len(self.selected_items) > 1:
+            ignored.update(self.selected_items)
 
         candidates = [0.0, tot_dur]
         if ignore_ref != "playhead":
@@ -2838,15 +2860,11 @@ class DaVinciTimelinePanel(ttk.Frame):
 
         # 1. Video & Audio Clips (V1, A1)
         for idx, c in enumerate(self.nle.clips):
-            if ignore_ref in (("clip", idx), ("V1_clip", idx)):
-                pass
-            else:
+            if ("clip", idx) not in ignored and ("V1_clip", idx) not in ignored:
                 candidates.append(float(c.get("tl_start", 0.0)))
                 candidates.append(float(c.get("tl_end", float(c.get("tl_start", 0.0)) + 1.0)))
 
-            if ignore_ref in (("clip", idx), ("A1_clip", idx)):
-                pass
-            else:
+            if ("clip", idx) not in ignored and ("A1_clip", idx) not in ignored:
                 if c.get("audio_tl_start") is not None:
                     a_s = float(c["audio_tl_start"])
                     a_dur = float(c.get("audio_tl_dur", c.get("tl_dur", 1.0)))
@@ -2855,7 +2873,7 @@ class DaVinciTimelinePanel(ttk.Frame):
 
         # 2. V2 Media / Images
         for idx, it in enumerate(getattr(self.nle, "media_items", [])):
-            if ignore_ref == ("V2", idx):
+            if ("V2", idx) in ignored:
                 continue
             s = float(it.get("start_sec", 0.0))
             e = float(it.get("end_sec", s + 1.0))
@@ -2870,7 +2888,7 @@ class DaVinciTimelinePanel(ttk.Frame):
 
         # 3. V3 Text Items
         for idx, it in enumerate(getattr(self.nle, "text_items", [])):
-            if ignore_ref == ("V3", idx):
+            if ("V3", idx) in ignored:
                 continue
             s = float(it.get("start_sec", 0.0))
             e = float(it.get("end_sec", s + 1.0))
@@ -2885,14 +2903,14 @@ class DaVinciTimelinePanel(ttk.Frame):
 
         # 4. V4 Logo Items
         for idx, it in enumerate(getattr(self.nle, "logo_items", [])):
-            if ignore_ref == ("V4", idx):
+            if ("V4", idx) in ignored:
                 continue
             candidates.append(float(it.get("start_sec", 0.0)))
             candidates.append(float(it.get("end_sec", float(it.get("start_sec", 0.0)) + 1.0)))
 
         # 5. A2 Audio Items
         for idx, it in enumerate(getattr(self.nle, "audio_items", [])):
-            if ignore_ref == ("A2", idx):
+            if ("A2", idx) in ignored:
                 continue
             candidates.append(float(it.get("start_sec", 0.0)))
             candidates.append(float(it.get("end_sec", float(it.get("start_sec", 0.0)) + 1.0)))

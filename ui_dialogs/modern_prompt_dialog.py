@@ -399,36 +399,76 @@ class ModernConfirmDialog(tk.Toplevel):
         self.destroy()
 
 
+def _normalize_modal_args(first_arg=None, second_arg=None, third_arg=None, **kwargs):
+    parent = None
+    title = ""
+    message = ""
+
+    # Check if first_arg is a Tk widget/window
+    if first_arg is not None and (hasattr(first_arg, "winfo_toplevel") or hasattr(first_arg, "tk") or hasattr(first_arg, "winfo_exists")):
+        parent = first_arg
+        title = second_arg if second_arg is not None else kwargs.pop("title", "")
+        message = third_arg if third_arg is not None else kwargs.pop("message", "")
+    else:
+        # Standard messagebox style: first_arg is title, second_arg is message
+        title = first_arg if first_arg is not None else kwargs.pop("title", "")
+        message = second_arg if second_arg is not None else kwargs.pop("message", "")
+        parent = third_arg if third_arg is not None else kwargs.pop("parent", None)
+
+    if parent is None:
+        parent = kwargs.pop("parent", None) or getattr(tk, "_default_root", None)
+
+    # Determine is_ar
+    is_ar = kwargs.pop("is_ar", None)
+    if is_ar is None:
+        if hasattr(parent, "_is_ar") and callable(parent._is_ar):
+            try:
+                is_ar = bool(parent._is_ar())
+            except Exception:
+                is_ar = None
+        elif hasattr(parent, "language_var"):
+            try:
+                is_ar = (parent.language_var.get() == "العربية")
+            except Exception:
+                is_ar = None
+
+    if is_ar is None:
+        combined = str(title) + " " + str(message)
+        is_ar = any("\u0600" <= c <= "\u06FF" for c in combined)
+
+    return parent, str(title), str(message), bool(is_ar), kwargs
+
+
 def modern_askyesno(
-    parent,
-    title: str = "تأكيد",
-    message: str = "",
+    parent=None,
+    title: Optional[str] = None,
+    message: Optional[str] = None,
     is_ar: Optional[bool] = None,
     confirm_text: Optional[str] = None,
     cancel_text: Optional[str] = None,
     is_danger: bool = False,
     icon: str = "❓",
+    **kwargs,
 ) -> bool:
     """
     Displays a centered, dark-mode confirmation modal dialog.
     Returns True if confirmed, False otherwise.
+    Compatible with both (parent, title, message) and (title, message, parent=...).
     """
-    if is_ar is None:
-        if hasattr(parent, "_is_ar"):
-            is_ar = bool(parent._is_ar())
-        elif hasattr(parent, "language_var"):
-            is_ar = (parent.language_var.get() == "العربية")
-        else:
-            is_ar = True
+    if "is_ar" not in kwargs and is_ar is not None:
+        kwargs["is_ar"] = is_ar
+    actual_parent, actual_title, actual_message, det_is_ar, extra_kw = _normalize_modal_args(parent, title, message, **kwargs)
+    c_txt = confirm_text or extra_kw.pop("confirm_text", None) or ("نعم" if det_is_ar else "Yes")
+    k_txt = cancel_text or extra_kw.pop("cancel_text", None) or ("لا" if det_is_ar else "No")
     dlg = ModernConfirmDialog(
-        parent=parent,
-        title=title,
-        message=message,
-        is_ar=is_ar,
-        confirm_text=confirm_text,
-        cancel_text=cancel_text,
-        is_danger=is_danger,
-        icon=icon,
+        parent=actual_parent,
+        title=actual_title or ("تأكيد" if det_is_ar else "Confirm"),
+        message=actual_message,
+        is_ar=det_is_ar,
+        confirm_text=c_txt,
+        cancel_text=k_txt,
+        is_danger=is_danger or extra_kw.pop("is_danger", False),
+        icon=icon or extra_kw.pop("icon", "❓"),
     )
     return bool(dlg.result)
 
@@ -605,87 +645,109 @@ class ModernInfoDialog(tk.Toplevel):
 
 
 def modern_showinfo(
-    parent,
-    title: str = "معلومات",
-    message: str = "",
+    parent=None,
+    title: Optional[str] = None,
+    message: Optional[str] = None,
     is_ar: Optional[bool] = None,
     button_text: Optional[str] = None,
     icon: str = "ℹ️",
+    **kwargs,
 ):
     """
     Displays a centered, dark-mode info/success dialog.
+    Compatible with both (parent, title, message) and (title, message, parent=...).
     """
-    if is_ar is None:
-        if hasattr(parent, "_is_ar"):
-            is_ar = bool(parent._is_ar())
-        elif hasattr(parent, "language_var"):
-            is_ar = (parent.language_var.get() == "العربية")
-        else:
-            is_ar = True
-    ModernInfoDialog(
-        parent=parent,
-        title=title,
-        message=message,
-        is_ar=is_ar,
-        button_text=button_text,
-        icon=icon,
-        mode="info" if icon not in ("🎉", "✅") else "success",
+    if "is_ar" not in kwargs and is_ar is not None:
+        kwargs["is_ar"] = is_ar
+    actual_parent, actual_title, actual_message, det_is_ar, extra_kw = _normalize_modal_args(parent, title, message, **kwargs)
+    b_txt = button_text or extra_kw.pop("button_text", None) or ("حسناً" if det_is_ar else "OK")
+    actual_icon = icon or extra_kw.pop("icon", "ℹ️")
+    dlg = ModernInfoDialog(
+        parent=actual_parent,
+        title=actual_title or ("معلومات" if det_is_ar else "Information"),
+        message=actual_message,
+        is_ar=det_is_ar,
+        button_text=b_txt,
+        icon=actual_icon,
+        mode="info" if actual_icon not in ("🎉", "✅") else "success",
     )
+    return "ok"
 
 
 def modern_showwarning(
-    parent,
-    title: str = "تنبيه",
-    message: str = "",
+    parent=None,
+    title: Optional[str] = None,
+    message: Optional[str] = None,
     is_ar: Optional[bool] = None,
     button_text: Optional[str] = None,
     icon: str = "⚠️",
+    **kwargs,
 ):
     """
     Displays a centered, dark-mode warning dialog.
+    Compatible with both (parent, title, message) and (title, message, parent=...).
     """
-    if is_ar is None:
-        if hasattr(parent, "_is_ar"):
-            is_ar = bool(parent._is_ar())
-        elif hasattr(parent, "language_var"):
-            is_ar = (parent.language_var.get() == "العربية")
-        else:
-            is_ar = True
-    ModernInfoDialog(
-        parent=parent,
-        title=title,
-        message=message,
-        is_ar=is_ar,
-        button_text=button_text,
-        icon=icon,
+    if "is_ar" not in kwargs and is_ar is not None:
+        kwargs["is_ar"] = is_ar
+    actual_parent, actual_title, actual_message, det_is_ar, extra_kw = _normalize_modal_args(parent, title, message, **kwargs)
+    b_txt = button_text or extra_kw.pop("button_text", None) or ("حسناً" if det_is_ar else "OK")
+    actual_icon = icon or extra_kw.pop("icon", "⚠️")
+    dlg = ModernInfoDialog(
+        parent=actual_parent,
+        title=actual_title or ("تنبيه" if det_is_ar else "Warning"),
+        message=actual_message,
+        is_ar=det_is_ar,
+        button_text=b_txt,
+        icon=actual_icon,
         mode="warning",
     )
+    return "ok"
 
 
 def modern_showerror(
-    parent,
-    title: str = "خطأ",
-    message: str = "",
+    parent=None,
+    title: Optional[str] = None,
+    message: Optional[str] = None,
     is_ar: Optional[bool] = None,
     button_text: Optional[str] = None,
     icon: str = "❌",
+    **kwargs,
 ):
     """
     Displays a centered, dark-mode error alert dialog.
+    Compatible with both (parent, title, message) and (title, message, parent=...).
     """
-    if is_ar is None:
-        if hasattr(parent, "_is_ar"):
-            is_ar = bool(parent._is_ar())
-        elif hasattr(parent, "language_var"):
-            is_ar = (parent.language_var.get() == "العربية")
-        else:
-            is_ar = True
-    ModernInfoDialog(
-        parent=parent,
-        title=title,
-        message=message,
-        is_ar=is_ar,
-        button_text=button_text,
-        icon=icon,
+    if "is_ar" not in kwargs and is_ar is not None:
+        kwargs["is_ar"] = is_ar
+    actual_parent, actual_title, actual_message, det_is_ar, extra_kw = _normalize_modal_args(parent, title, message, **kwargs)
+    b_txt = button_text or extra_kw.pop("button_text", None) or ("إغلاق" if det_is_ar else "Dismiss")
+    actual_icon = icon or extra_kw.pop("icon", "❌")
+    dlg = ModernInfoDialog(
+        parent=actual_parent,
+        title=actual_title or ("خطأ" if det_is_ar else "Error"),
+        message=actual_message,
+        is_ar=det_is_ar,
+        button_text=b_txt,
+        icon=actual_icon,
         mode="error",
     )
+    return "ok"
+
+
+def install_modern_messagebox():
+    """
+    Universally installs modern dark-themed modal dialogs into tkinter.messagebox.
+    Any call to messagebox.showinfo, messagebox.showwarning, messagebox.showerror,
+    messagebox.askyesno, messagebox.askokcancel, messagebox.askquestion anywhere in
+    the application will automatically open the DaVinci Dark Mode dialog.
+    """
+    try:
+        import tkinter.messagebox as mb
+        mb.showinfo = modern_showinfo
+        mb.showwarning = modern_showwarning
+        mb.showerror = modern_showerror
+        mb.askyesno = modern_askyesno
+        mb.askokcancel = modern_askyesno
+        mb.askquestion = lambda *args, **kwargs: "yes" if modern_askyesno(*args, **kwargs) else "no"
+    except Exception:
+        pass

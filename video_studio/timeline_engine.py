@@ -610,8 +610,8 @@ class NLEProjectState:
 
         # Extend c1 to encompass c2
         c1["src_end"] = c2["src_end"]
-        c1["tl_dur"] = round(float(c1["tl_dur"]) + float(c2["tl_dur"]), 3)
-        c1["tl_end"] = c2["tl_end"]
+        c1["tl_dur"] = round(float(c1.get("tl_dur", 0.0)) + float(c2.get("tl_dur", 0.0)), 3)
+        c1["tl_end"] = c2.get("tl_end", float(c2.get("tl_start", 0.0)) + float(c2.get("tl_dur", 0.0)))
 
         # Extend audio duration if tracked
         if c1.get("audio_tl_dur") is not None and c2.get("audio_tl_dur") is not None:
@@ -625,6 +625,7 @@ class NLEProjectState:
 
         # Remove c2
         self.clips.pop(cut_idx + 1)
+        self.recompute_timeline(pack_gaps=False)
 
         # Renumber clip names
         for i, cl in enumerate(self.clips):

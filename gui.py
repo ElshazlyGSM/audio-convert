@@ -45,7 +45,14 @@ from io import BytesIO
 from pathlib import Path
 from tkinter import colorchooser, filedialog, font as tkfont, messagebox, ttk
 from typing import Any, Dict, List, Optional, Tuple, Union
-from ui_dialogs.modern_prompt_dialog import modern_showinfo, modern_showwarning, modern_showerror, modern_askyesno
+from ui_dialogs.modern_prompt_dialog import (
+    modern_showinfo,
+    modern_showwarning,
+    modern_showerror,
+    modern_askyesno,
+    install_modern_messagebox,
+)
+install_modern_messagebox()
 
 import numpy as np
 from PIL import Image, ImageTk
@@ -9353,16 +9360,20 @@ class SongCoverApp(
                     l_path = Path(l_file).resolve()
                     if l_path.is_file():
                         if sys.platform.startswith("win"):
-                            # Must pass _show_window=True because _NoWindowPopen hides child processes by default!
-                            subprocess.Popen(["explorer", f"/select,{str(l_path)}"], _show_window=True)
+                            subprocess.Popen(["explorer.exe", f"/select,{str(l_path)}"])
                             opened = True
                         if not t_dir:
                             t_dir = l_path.parent
                 except Exception as e:
                     logger.warning(f"Could not select file in explorer: {e}")
-            if not opened:
-                p_dir = Path(t_dir if t_dir else (self.output_dir or Path.cwd() / "output")).resolve()
+            if not opened and t_dir:
+                p_dir = Path(t_dir).resolve()
                 self.open_folder(p_dir)
+                opened = True
+            elif not opened:
+                p_dir = Path(self.output_dir or Path.cwd() / "output").resolve()
+                self.open_folder(p_dir)
+                opened = True
         except Exception as ex:
             logger.warning(f"Could not reveal output folder/file: {ex}")
             if t_dir:
