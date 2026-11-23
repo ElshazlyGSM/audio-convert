@@ -2,6 +2,7 @@ requests
 mutagen
 pillow
 pyinstaller
-python-vlc
+av
+numpy
 yt-dlp
 faster-whisper

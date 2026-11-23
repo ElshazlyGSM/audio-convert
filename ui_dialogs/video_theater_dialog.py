@@ -136,32 +136,10 @@ class VideoTheaterDialog(tk.Toplevel):
             hwnd = self.video_surface.winfo_id()
             import sys
             try:
-                was_playing = self.app._is_playing()
-                cur_ms = self.app.media_player.get_time()
-                self.app.media_player.stop()
-                if sys.platform.startswith("win"):
-                    self.app.media_player.set_hwnd(hwnd)
-                elif sys.platform == "darwin":
-                    self.app.media_player.set_nsobject(hwnd)
-                else:
-                    self.app.media_player.set_xwindow(hwnd)
+                # Reparent the existing output; no stop/play/seek cycle.
+                self.app.media_player.set_hwnd(hwnd)
+                self.app._vlc_attached_hwnd = hwnd
                 self.app.apply_video_aspect_ratio()
-                self.app.apply_video_color_adjustments()
-                self.app.media_player.play()
-
-                def _restore_theater_time():
-                    try:
-                        if cur_ms >= 0 and self.app.media_player:
-                            self.app.media_player.set_time(cur_ms)
-                        if not was_playing:
-                            if self.app.media_player:
-                                self.app.media_player.pause()
-                        else:
-                            if hasattr(self.app, "_schedule_playback_tick"):
-                                self.app._schedule_playback_tick()
-                    except Exception:
-                        pass
-                self.after(40, _restore_theater_time)
             except Exception:
                 pass
 
@@ -1052,8 +1030,6 @@ class VideoTheaterDialog(tk.Toplevel):
         if vlc_was_on_theater and getattr(self.app, "media_player", None) and hasattr(self.app, "video_surface"):
             import sys
             try:
-                was_playing = self.app._is_playing()
-                cur_ms = self.app.media_player.get_time()
                 # 1. Bring main VLC surface back FIRST before destroying theater window
                 if hasattr(self.app, "_show_vlc_surface"):
                     self.app._show_vlc_surface()
@@ -1067,10 +1043,7 @@ class VideoTheaterDialog(tk.Toplevel):
                 else:
                     self.app.media_player.set_xwindow(main_hwnd)
 
-                if cur_ms >= 0:
-                    self.app.media_player.set_time(cur_ms)
-                if was_playing:
-                    self.app.media_player.play()
+                self.app._vlc_attached_hwnd = main_hwnd
             except Exception:
                 pass
         else:

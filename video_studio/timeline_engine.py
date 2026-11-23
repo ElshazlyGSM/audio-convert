@@ -371,18 +371,18 @@ class NLEProjectState:
         for idx, c in enumerate(self.clips):
             tl_s = float(c["tl_start"])
             tl_e = float(c["tl_end"])
-            if t < tl_s - 0.005:
+            if t < tl_s:
                 return idx, None, float(c["src_start"])
             is_last = (idx == num_clips - 1)
-            is_inside = (t < tl_e - 0.002) if not is_last else (t <= tl_e + 0.02)
+            is_inside = t < tl_e
             if is_inside:
-                local_t = max(0.0, min(float(c.get("tl_dur", 1.0)), t - tl_s))
+                local_t = max(0.0, min(float(c.get("tl_dur", tl_e - tl_s)), t - tl_s))
                 sub_clips = c.get("sub_clips")
                 if sub_clips:
                     cur_sub_offset = 0.0
                     for sc in sub_clips:
                         sc_dur = float(sc.get("tl_dur", (float(sc["src_end"]) - float(sc["src_start"])) / max(0.25, float(sc.get("speed", 1.0)))))
-                        if local_t <= cur_sub_offset + sc_dur + 0.02:
+                        if local_t < cur_sub_offset + sc_dur:
                             sub_local = max(0.0, local_t - cur_sub_offset)
                             sub_spd = max(0.25, float(sc.get("speed", 1.0)))
                             sub_src_t = float(sc["src_start"]) + sub_local * sub_spd
@@ -395,7 +395,7 @@ class NLEProjectState:
                     src_t = max(c["src_start"], min(c["src_end"], src_t))
                     return idx, c, src_t
         last = self.clips[-1]
-        return num_clips - 1, None if t > float(last["tl_end"]) + 0.02 else last, float(last["src_end"])
+        return num_clips - 1, None, float(last["src_end"])
 
     def source_to_timeline(self, src_sec: float, preferred_clip_idx: Optional[int] = None) -> Tuple[int, float]:
         """
@@ -1179,7 +1179,7 @@ class FastVideoPreviewProvider:
                 self._last_decoded_sec = -999.0
                 self._last_pil = None
 
-    def get_frame(self, video_path: Path, timestamp_sec: float, max_dim: int = 640, fast_mode: bool = False) -> Optional[Image.Image]:
+    def get_frame(self, video_path: Path, timestamp_sec: float, max_dim: int = 640, fast_mode: bool = False, is_cancelled=None) -> Optional[Image.Image]:
         p_str = str(Path(video_path).resolve())
         ts = max(0.0, float(timestamp_sec or 0.0))
         max_dim = max(160, int(max_dim or 640))
@@ -1216,11 +1216,11 @@ class FastVideoPreviewProvider:
                     delta = ts - self._last_decoded_sec
 
                     # 1. Quick reuse if within tiny playback jitter window (-0.035s to +0.015s)
-                    if -0.035 <= delta <= 0.015 and self._last_pil is not None and abs(self._last_max_dim - max_dim) <= 96:
+                    if abs(ts - getattr(self, "_last_requested_sec", -999)) < 1e-7 and self._last_pil is not None and self._last_max_dim == max_dim:
                         return self._last_pil
 
                     # 2. Seek when scrubbing backward (< -0.05s) or jumping forward (> 0.40s) or on reset
-                    need_seek = (delta < -0.05) or (delta > 0.40) or (self._last_decoded_sec < 0) or (self._frame_iter is None)
+                    need_seek = (delta < 0) or (delta > 0.40) or (self._last_decoded_sec < 0) or (self._frame_iter is None)
                     if need_seek:
                         tb = float(self._stream.time_base) if self._stream.time_base else (1.0 / 30.0)
                         seek_sec = max(0.0, ts - 0.04)
@@ -1239,12 +1239,17 @@ class FastVideoPreviewProvider:
                     t_scan_start = time.perf_counter()
 
                     for frame in self._frame_iter:
+                        if is_cancelled is not None and is_cancelled():
+                            return None
                         frames_checked += 1
                         f_sec = float(frame.pts * tb) if frame.pts is not None else ts
                         best_frame = frame
                         self._last_decoded_sec = f_sec
-                        if f_sec >= ts - 0.018 or frames_checked >= max_scan or (time.perf_counter() - t_scan_start > max_scan_time):
+                        if f_sec >= ts - 1e-7:
                             break
+                        if fast_mode and (frames_checked >= max_scan or time.perf_counter() - t_scan_start > max_scan_time):
+                            # A partial keyframe decode is not the requested frame.
+                            return None
 
                     if best_frame is not None:
                         w, h = best_frame.width, best_frame.height
@@ -1273,6 +1278,7 @@ class FastVideoPreviewProvider:
                                 pil_im = pil_im.transpose(Image.Transpose.ROTATE_90)
 
                         self._last_pil = pil_im
+                        self._last_requested_sec = ts
                         self._last_max_dim = max_dim
                         return pil_im
                     elif self._last_pil is not None:

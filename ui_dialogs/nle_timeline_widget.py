@@ -1435,6 +1435,9 @@ class DaVinciTimelinePanel(ttk.Frame):
     # Actions: Split, Delete, Duplicate, Undo, Redo
     # ------------------------------------------------------------------
     def split_at_playhead(self):
+        app = self._get_app()
+        if app and app._is_playing():
+            app.pause_playback()
         ar = self._is_ar()
         if self.selected_ref and (self.selected_ref[0] in ("V2", "V3", "V4") or self.selected_ref[0].startswith(("TXT", "MED", "LOG"))):
             tk_key, idx = self.selected_ref

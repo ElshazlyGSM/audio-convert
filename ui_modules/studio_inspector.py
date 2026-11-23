@@ -125,8 +125,11 @@ class StudioInspectorMixin:
 
         if hasattr(self, "inspector_canvas") and hasattr(self, "dynamic_inspector_host"):
             self.inspector_canvas.yview_moveto(0.0)
-            self.dynamic_inspector_host.update_idletasks()
-            self.inspector_canvas.configure(scrollregion=self.inspector_canvas.bbox("all"))
+            if hasattr(self, "_update_inspector_scrollregion"):
+                self._update_inspector_scrollregion()
+            else:
+                self.dynamic_inspector_host.update_idletasks()
+                self.inspector_canvas.configure(scrollregion=self.inspector_canvas.bbox("all"))
 
     def _toggle_export_context(self):
         if hasattr(self, "notebook") and hasattr(self, "tab_player"):

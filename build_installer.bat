@@ -1,6 +1,9 @@
 @echo off
 cd /d "%~dp0"
 
+py -3.12 scripts\setup_mpv.py
+if errorlevel 1 exit /b 1
+
 if not exist "tools\ffmpeg-essentials" (
     echo Downloading FFmpeg essentials...
     powershell -NoProfile -ExecutionPolicy Bypass -Command "New-Item -ItemType Directory -Force -Path 'tools' | Out-Null; Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile 'tools\ffmpeg-release-essentials.zip'; Expand-Archive -LiteralPath 'tools\ffmpeg-release-essentials.zip' -DestinationPath 'tools\ffmpeg-essentials' -Force"

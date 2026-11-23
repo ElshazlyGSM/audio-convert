@@ -1,6 +1,9 @@
 @echo off
 cd /d "%~dp0"
 
+py -3.12 scripts\setup_mpv.py
+if errorlevel 1 exit /b 1
+
 if not exist "tools\ffmpeg-essentials" (
     echo Downloading FFmpeg essentials...
     powershell -NoProfile -ExecutionPolicy Bypass -Command "New-Item -ItemType Directory -Force -Path 'tools' | Out-Null; Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile 'tools\ffmpeg-release-essentials.zip'; Expand-Archive -LiteralPath 'tools\ffmpeg-release-essentials.zip' -DestinationPath 'tools\ffmpeg-essentials' -Force"
@@ -32,5 +35,5 @@ if "%FFPROBE_EXE%"=="" (
     exit /b 1
 )
 
-py -3.12 -m PyInstaller --noconfirm --onefile --windowed --name MediaAudioStudio --version-file file_version_info.txt --add-binary "%FFMPEG_EXE%;." --add-binary "%FFPLAY_EXE%;." --add-binary "%FFPROBE_EXE%;." --collect-all yt_dlp --collect-all faster_whisper --collect-all ctranslate2 --collect-all tokenizers --collect-all huggingface_hub gui.py
+py -3.12 -m PyInstaller --noconfirm --onefile --windowed --name MediaAudioStudio --version-file file_version_info.txt --add-binary "tools\mpv\libmpv-2.dll;." --add-binary "%FFMPEG_EXE%;." --add-binary "%FFPLAY_EXE%;." --add-binary "%FFPROBE_EXE%;." --collect-all yt_dlp --collect-all faster_whisper --collect-all ctranslate2 --collect-all tokenizers --collect-all huggingface_hub gui.py
 if "%1" neq "--no-pause" pause

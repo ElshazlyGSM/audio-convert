@@ -455,6 +455,8 @@ class StudioCanvasMixin:
     # -------------------------------------------------------------------------
     def _present_studio_frame_fast(self):
         self._studio_paint_pending = False
+        if self._is_playing():
+            return
         try:
             self._render_player_studio_canvas()
             th_dlg = getattr(self, "_theater_dialog", None)
@@ -485,7 +487,8 @@ class StudioCanvasMixin:
             self._render_player_studio_canvas()
             return
 
-        self._pending_preview_ts = (ts, force)
+        self._preview_request_id = getattr(self, "_preview_request_id", 0) + 1
+        self._pending_preview_ts = (ts, force, self._preview_request_id)
         if getattr(self, "_preview_decode_busy", False):
             return
         self._preview_decode_busy = True
@@ -497,14 +500,15 @@ class StudioCanvasMixin:
                     if req is None:
                         break
                     self._pending_preview_ts = None
-                    req_ts, _req_force = req
+                    req_ts, _req_force, request_id = req
                     vpath = self.input_path
                     if not vpath or not vpath.is_file():
                         break
                     is_playing = bool(hasattr(self, "_is_playing") and self._is_playing())
                     preview_dim = 640 if is_playing else (1280 if _req_force else 854)
-                    frame = self.fast_preview.get_frame(vpath, req_ts, max_dim=preview_dim, fast_mode=is_playing)
-                    if getattr(self, "_pending_preview_ts", None) is not None:
+                    cancelled = lambda: (request_id != self._preview_request_id or vpath != self.input_path or self._is_playing())
+                    frame = self.fast_preview.get_frame(vpath, req_ts, max_dim=preview_dim, fast_mode=False, is_cancelled=cancelled)
+                    if cancelled():
                         # Newer scrub/seek position arrived; drop stale frame immediately without heavy composition
                         continue
                     if frame is not None and vpath == self.input_path:
@@ -1233,11 +1237,12 @@ class StudioCanvasMixin:
 
         if in_gap:
             self.player_studio_canvas.create_rectangle(vx0, vy0, vx1, vy1, fill="#000000", outline="")
-            gap_badge = "↔ فجوة صامتة" if is_ar else "↔ Timeline Gap"
-            self.player_studio_canvas.create_text(
-                (vx0 + vx1) // 2, (vy0 + vy1) // 2,
-                text=gap_badge, fill="#388bfd", font=("Segoe UI", max(9, min(14, box_w // 24)), "bold")
-            )
+            if not self._is_playing():
+                gap_badge = "↔ فجوة صامتة" if is_ar else "↔ Timeline Gap"
+                self.player_studio_canvas.create_text(
+                    (vx0 + vx1) // 2, (vy0 + vy1) // 2,
+                    text=gap_badge, fill="#388bfd", font=("Segoe UI", max(9, min(14, box_w // 24)), "bold")
+                )
         elif has_frame and v1_enabled:
             try:
                 final_im = None
@@ -1330,7 +1335,7 @@ class StudioCanvasMixin:
 
         # 7. Sync video_surface placement and overlay geometry if video is currently playing
         if hasattr(self, "video_surface"):
-            if self._is_playing():
+            if self._is_playing() and not in_gap and not getattr(self, "_transport_waiting", False):
                 self.video_surface.place(in_=self.player_studio_canvas, x=vx0, y=vy0, width=box_w, height=box_h)
                 try:
                     tk.Misc.tkraise(self.video_surface)

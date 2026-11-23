@@ -318,8 +318,25 @@ class SubtitlesMixin:
         self.bubble_inner.bind("<Configure>", lambda _e: self.bubble_canvas.configure(scrollregion=self.bubble_canvas.bbox("all")))
 
         def _on_bubble_mousewheel(event):
-            if hasattr(event, "delta") and event.delta:
-                self.bubble_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            try:
+                target = None
+                if hasattr(event, "x_root") and hasattr(event, "y_root"):
+                    target = self.winfo_containing(event.x_root, event.y_root)
+                if target is None:
+                    target = getattr(event, "widget", None)
+                if target:
+                    t_str = str(target)
+                    b_str = str(canvas_box)
+                    if t_str == b_str or t_str.startswith(b_str + "."):
+                        delta = getattr(event, "delta", 0)
+                        if delta:
+                            step = int(-1 * (delta / 120)) * 3
+                            if step == 0:
+                                step = -3 if delta > 0 else 3
+                            self.bubble_canvas.yview_scroll(step, "units")
+                            return "break"
+            except Exception:
+                pass
 
         self.bubble_canvas.bind_all("<MouseWheel>", _on_bubble_mousewheel)
 

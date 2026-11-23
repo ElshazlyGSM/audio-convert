@@ -66,37 +66,8 @@ SETTINGS_PATH = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ClipCraft S
 EXE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else APP_DIR
 MEI_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 
-VLC_CANDIDATE_DIRS = [
-    EXE_DIR / "vlc",
-    EXE_DIR,
-    MEI_DIR / "vlc",
-    MEI_DIR,
-    APP_DIR / "vlc",
-    APP_DIR,
-    Path(r"C:\Program Files\VideoLAN\VLC"),
-    Path(r"C:\Program Files (x86)\VideoLAN\VLC"),
-]
-
-for _vdir in VLC_CANDIDATE_DIRS:
-    if not _vdir.exists():
-        continue
-    _lib = _vdir / "libvlc.dll" if (_vdir / "libvlc.dll").exists() else None
-    if _lib and _lib.is_file():
-        _folder = _lib.parent
-        os.environ["PATH"] = f"{_folder}{os.pathsep}{os.environ.get('PATH', '')}"
-        if hasattr(os, "add_dll_directory"):
-            try:
-                os.add_dll_directory(str(_folder))
-            except Exception:
-                pass
-        _plugins = _folder / "plugins"
-        if _plugins.is_dir():
-            os.environ["PYTHON_VLC_MODULE_PATH"] = str(_plugins)
-        os.environ["PYTHON_VLC_LIB_PATH"] = str(_lib)
-        break
-
 try:
-    import vlc  # noqa: E402
+    from video_studio import media_backend as vlc  # noqa: E402
 except Exception:
     vlc = None
 
@@ -1242,29 +1213,13 @@ class SongCoverApp(
                 self._show_playback_overlay()
 
     def _prewarm_vlc(self):
+        # Creating the native player on a worker raced with the first Play click.
+        # Load the library only; player ownership remains on the UI thread.
         try:
-            if vlc is None:
-                return
-            if self.vlc_instance is None:
-                self.vlc_instance = vlc.Instance(
-                    "--no-video-title-show",
-                    "--no-plugins-cache",
-                    "--quiet",
-                    "--no-stats",
-                    "--no-mouse-events",
-                    "--no-keyboard-events",
-                    "--avcodec-hw=any",
-                    "--avcodec-threads=0",
-                    "--no-input-fast-seek",
-                    "--file-caching=100",
-                    "--network-caching=150",
-                    "--disc-caching=100",
-                    "--live-caching=100",
-                )
-            if self.media_player is None and self.vlc_instance:
-                self.media_player = self.vlc_instance.media_player_new()
+            vlc._load_library()
         except Exception:
             pass
+
 
     def _load_settings(self):
         try:
@@ -2713,7 +2668,14 @@ class SongCoverApp(
         self.inspector_host_wrapper.columnconfigure(1, weight=0)
         self.inspector_host_wrapper.rowconfigure(0, weight=1)
 
-        self.inspector_canvas = tk.Canvas(self.inspector_host_wrapper, highlightthickness=0, bg="#161b22", bd=0, cursor="arrow")
+        self.inspector_canvas = tk.Canvas(
+            self.inspector_host_wrapper,
+            highlightthickness=0,
+            bg="#161b22",
+            bd=0,
+            cursor="arrow",
+            yscrollincrement=10,
+        )
         self.inspector_canvas.grid(row=0, column=0, sticky="nsew")
 
         self.inspector_scroll = ttk.Scrollbar(self.inspector_host_wrapper, orient="vertical", command=self.inspector_canvas.yview)
@@ -2739,23 +2701,13 @@ class SongCoverApp(
                         lbl.configure(wraplength=w_wrap)
                     except Exception:
                         pass
+            self._update_inspector_scrollregion()
 
         def _on_insp_host_cfg(_e):
-            bbox = self.inspector_canvas.bbox("all")
-            if bbox:
-                self.inspector_canvas.configure(scrollregion=bbox)
-                canv_h = self.inspector_canvas.winfo_height()
-                if canv_h > 40 and (bbox[3] - bbox[1]) > (canv_h + 8):
-                    self.inspector_scroll.grid(row=0, column=1, sticky="ns")
-                else:
-                    self.inspector_scroll.grid_remove()
+            self._update_inspector_scrollregion()
 
         def _on_insp_wheel(event):
-            bbox = self.inspector_canvas.bbox("all")
-            canv_h = self.inspector_canvas.winfo_height()
-            if bbox and canv_h > 40 and (bbox[3] - bbox[1]) > canv_h:
-                step = -1 if event.delta < 0 else 1
-                self.inspector_canvas.yview_scroll(-1 * step, "units")
+            return self._on_inspector_mousewheel(event)
 
         self.inspector_canvas.bind("<Configure>", _on_insp_canvas_cfg)
         self.dynamic_inspector_host.bind("<Configure>", _on_insp_host_cfg)
@@ -4155,58 +4107,10 @@ class SongCoverApp(
         w = max(1, self.player_visual_timeline.winfo_width())
         return max(0.0, min(tot, (event_x / w) * tot))
 
-    def _apply_pvt_scrub(self, src_sec: float, is_final: bool = False):
-        if hasattr(self, "nle_project") and self.nle_project.clips:
-            c_idx, tl_sec = self.nle_project.source_to_timeline(src_sec)
-            self.active_playback_clip_idx = c_idx
-        else:
-            tl_sec = src_sec
-        self.nle_playhead_sec = tl_sec
-        self.timeline_var.set(tl_sec)
-        if hasattr(self, "davinci_timeline"):
-            self.davinci_timeline.set_playhead(tl_sec, auto_follow=True)
-        self._refresh_timeline_text(playhead_only=not is_final)
-        self._draw_player_visual_timeline(playhead_only=True)
+    def _apply_pvt_scrub(self, src_sec, is_final=False):
+        _, tl = self.nle_project.source_to_timeline(src_sec, self.active_playback_clip_idx)
+        self._on_nle_timeline_scrub(tl, is_final)
 
-        target_ms = int(src_sec * 1000)
-        self._seek_sync_target_sec = src_sec
-        self._seek_sync_timestamp = time.monotonic()
-        self._vlc_last_ms = target_ms
-        self._vlc_last_perf = time.perf_counter()
-        self._vlc_smooth_sec = src_sec
-        self._playback_start_src_sec = src_sec
-        self._playback_start_wall_ts = time.monotonic()
-        self._playback_audio_started = False
-        self._playback_seek_pending = False
-        self._vlc_last_set_time_ms = target_ms
-        if self.media_player and self.media_player.get_state() not in {vlc.State.Ended, vlc.State.Error, vlc.State.Stopped}:
-            if is_final or self._is_playing():
-                try:
-                    is_playing = self._is_playing()
-                    self._playback_seek_pending = is_playing
-                    self._playback_seek_start_ts = time.monotonic()
-                    self._playback_seek_target_ms = target_ms
-                    self._playback_seek_target_tl = tl_sec
-                    self._playback_seek_initial_ms = self.media_player.get_time()
-                    self._vlc_last_set_time_ms = target_ms
-                    self.media_player.set_time(target_ms)
-                except Exception:
-                    pass
-            else:
-                now_m = time.monotonic()
-                last_scrub_vlc = getattr(self, "_last_scrub_vlc_seek_ts", 0.0)
-                if now_m - last_scrub_vlc > 0.25:
-                    self._last_scrub_vlc_seek_ts = now_m
-                    try:
-                        self.media_player.set_time(target_ms)
-                    except Exception:
-                        pass
-
-        if getattr(self, "studio_live_preview_mode", False):
-            self._show_studio_canvas()
-            self._request_fast_preview_frame(src_sec, force=is_final)
-        else:
-            self._show_vlc_surface()
 
     def _on_player_visual_timeline_click(self, event):
         tot = float(self.media_duration or 0.0)
@@ -4227,10 +4131,8 @@ class SongCoverApp(
         if not getattr(self, "_pvt_dragging", False):
             return
         self._pvt_dragging = False
-        src_sec = self._calc_pvt_src_sec(event.x)
-        self._apply_pvt_scrub(src_sec, is_final=True)
-        if getattr(self, "_pvt_was_playing", False):
-            self._start_media_from(src_sec, is_timeline_time=False)
+        self._apply_pvt_scrub(self._calc_pvt_src_sec(event.x), is_final=True)
+
 
     def capture_current_frame_snapshot(self):
         if not self.input_path or not self.input_path.is_file() or not convert.has_video_stream(self.input_path):
@@ -5928,7 +5830,7 @@ class SongCoverApp(
         current = self._current_timeline_seconds()
         tot = self._edited_total_duration()
         if tot > 0:
-            self.timeline_text_var.set(f"{self._format_time(current)} / {self._format_time(tot)}")
+            self.timeline_text_var.set(f"{self._format_time(current)}.{int(current * 1000) % 1000:03d} / {self._format_time(tot)}")
         else:
             self.timeline_text_var.set("00:00 / 00:00")
         if hasattr(self, "_draw_player_visual_timeline"):
@@ -5945,27 +5847,13 @@ class SongCoverApp(
         return max(0.0, min(float(val or 0.0), tot if tot > 0 else 999999.0))
 
     def _timeline_dragged(self, _value=None):
-        tl_sec = self._current_timeline_seconds()
-        self.nle_playhead_sec = tl_sec
-        if hasattr(self, "davinci_timeline"):
-            self.davinci_timeline.set_playhead(tl_sec)
-        self._refresh_timeline_text(playhead_only=True)
-        if hasattr(self, "nle_project") and self.nle_project.clips:
-            c_idx, cur_c, src_sec = self.nle_project.timeline_to_source(tl_sec)
-            self.active_playback_clip_idx = c_idx
-            if not self._is_playing():
-                self._show_studio_canvas()
-            if cur_c is None:
-                self._render_player_studio_canvas()
-            else:
-                self._request_fast_preview_frame(src_sec)
-        else:
-            self._sync_live_video_overlay()
+        if getattr(self, "timeline_dragging", False):
+            self._on_nle_timeline_scrub(float(self.timeline_var.get()), False)
+
 
     def _timeline_press(self, event=None):
         self.timeline_dragging = True
         self.was_playing_before_drag = self._is_playing()
-        self._in_gap_playback = False
         if event is not None and hasattr(event, "x"):
             try:
                 w = float(self.timeline_scale.winfo_width())
@@ -5974,6 +5862,7 @@ class SongCoverApp(
                 frac = max(0.0, min(1.0, float(event.x) / w)) if w > 1.0 else 0.0
                 val = v_from + frac * (v_to - v_from)
                 self.timeline_scale.set(val)
+                self._on_nle_timeline_scrub(val, False)
             except Exception:
                 pass
 
@@ -5988,62 +5877,21 @@ class SongCoverApp(
                 frac = max(0.0, min(1.0, float(event.x) / w)) if w > 1.0 else 0.0
                 val = v_from + frac * (v_to - v_from)
                 self.timeline_scale.set(val)
+                self._on_nle_timeline_scrub(val, False)
             except Exception:
                 pass
 
     def _timeline_release(self, _event=None):
         self.timeline_dragging = False
-        tl_sec = self._current_timeline_seconds()
-        self.nle_playhead_sec = tl_sec
-        if hasattr(self, "davinci_timeline"):
-            self.davinci_timeline.set_playhead(tl_sec)
-        c_idx, clip, src_sec = self.nle_project.timeline_to_source(tl_sec) if hasattr(self, "nle_project") else (0, None, tl_sec)
-        self.active_playback_clip_idx = c_idx
-        if self.media_player:
-            target_ms = int(max(0.0, src_sec) * 1000)
-            self._seek_sync_target_sec = src_sec
-            self._seek_sync_timestamp = time.monotonic()
-            self._vlc_last_ms = target_ms
-            self._vlc_last_perf = time.perf_counter()
-            self._vlc_smooth_sec = src_sec
-            self._playback_start_src_sec = src_sec
-            self._playback_start_wall_ts = time.monotonic()
-            self._playback_audio_started = True
-            self._playback_seek_pending = bool(self.was_playing_before_drag)
-            self._playback_seek_start_ts = time.monotonic()
-            self._playback_seek_target_ms = target_ms
-            self._playback_seek_target_tl = tl_sec
-            self._playback_seek_initial_ms = self.media_player.get_time() if self.media_player else -1
-            self._vlc_seek_landed_ms = target_ms
-            self._vlc_last_set_time_ms = target_ms
-            self.media_player.set_time(target_ms)
-            self._apply_active_clip_playback_fx(clip)
-        self._refresh_timeline_text(playhead_only=True)
-        if self.was_playing_before_drag and self.media_player:
-            self._show_vlc_surface()
-            if clip is None:
-                self._in_gap_playback = True
-                self._gap_last_wall_ts = time.monotonic()
-                if self.media_player.is_playing():
-                    self.media_player.pause()
-            else:
-                self._in_gap_playback = False
-                self.media_player.play()
-                self._apply_active_clip_playback_fx(clip)
-            self._schedule_playback_tick()
-        else:
-            self._show_studio_canvas()
-            if clip is None:
-                self._render_player_studio_canvas()
-            else:
-                self._request_fast_preview_frame(src_sec, force=True)
+        self._on_nle_timeline_scrub(float(self.timeline_var.get()), True)
         self.was_playing_before_drag = False
+
 
     def mark_trim_start(self):
         self.push_app_undo("تحديد بداية التقطيع (In Point)", "Set In Point")
         tl_sec = self._current_timeline_seconds()
         _idx, _c, src_sec = self.nle_project.timeline_to_source(tl_sec) if hasattr(self, "nle_project") else (0, None, tl_sec)
-        self.trim_start_var.set(self._format_time(src_sec))
+        self.trim_start_var.set(f"{src_sec:.3f}")
         if hasattr(self, "_draw_player_visual_timeline"):
             self._draw_player_visual_timeline()
 
@@ -6051,7 +5899,7 @@ class SongCoverApp(
         self.push_app_undo("تحديد نهاية التقطيع (Out Point)", "Set Out Point")
         tl_sec = self._current_timeline_seconds()
         _idx, _c, src_sec = self.nle_project.timeline_to_source(tl_sec) if hasattr(self, "nle_project") else (0, None, tl_sec)
-        self.trim_end_var.set(self._format_time(src_sec))
+        self.trim_end_var.set(f"{src_sec:.3f}")
         if hasattr(self, "_draw_player_visual_timeline"):
             self._draw_player_visual_timeline()
 
@@ -6914,7 +6762,9 @@ class SongCoverApp(
                 self.master_export_summary_label.grid_remove()
             if hasattr(self, "btn_exp_collapse") and self.btn_exp_collapse:
                 self.btn_exp_collapse.configure(text="▼ إظهار" if is_ar else "▼ Options")
-        if hasattr(self, "inspector_canvas") and hasattr(self, "dynamic_inspector_host"):
+        if hasattr(self, "_update_inspector_scrollregion"):
+            self._update_inspector_scrollregion()
+        elif hasattr(self, "inspector_canvas") and hasattr(self, "dynamic_inspector_host"):
             self.dynamic_inspector_host.update_idletasks()
             self.inspector_canvas.configure(scrollregion=self.inspector_canvas.bbox("all"))
 
@@ -7107,76 +6957,29 @@ class SongCoverApp(
         self._show_inspector_context("overlay")
         self._show_studio_canvas()
 
-    def _on_nle_timeline_scrub(self, tl_sec: float, is_final: bool):
-        tot = max(0.1, self._edited_total_duration() or 60.0)
-        tl_sec = max(0.0, min(tot, float(tl_sec)))
-        self.nle_playhead_sec = tl_sec
-        self.timeline_var.set(tl_sec)
-        self._refresh_timeline_text(playhead_only=not is_final)
-
-        c_idx, clip, src_sec = self.nle_project.timeline_to_source(tl_sec)
-        if c_idx != self.active_playback_clip_idx:
-            self.active_playback_clip_idx = c_idx
-            self._sync_transform_sliders_from_state()
-
-        if self.media_player and self.loaded_media_path == self.input_path:
-            target_ms = int(max(0.0, src_sec) * 1000)
-            self._seek_sync_target_sec = src_sec
-            self._seek_sync_timestamp = time.monotonic()
-            self._vlc_last_ms = target_ms
-            self._vlc_clock_base_sec = src_sec
-            self._vlc_clock_base_perf = time.perf_counter()
-            self._vlc_smooth_sec = src_sec
-            self._playback_start_src_sec = src_sec
-            self._playback_start_wall_ts = time.monotonic()
-            self._playback_audio_started = True
-            self._playback_seek_pending = False
-            self._vlc_seek_landed_ms = target_ms
-            self._vlc_last_set_time_ms = target_ms
-
-            now_m = time.monotonic()
-            last_scrub_vlc = getattr(self, "_last_scrub_vlc_seek_ts", 0.0)
-            # When playing: seek on click or release, or throttled to 250ms
-            # When paused: DO NOT FLOOD VLC! Only seek VLC on is_final (mouse release/click)
-            # PyAV provides immediate live frame preview during drag without flooding VLC seek queue
-            if self._is_playing():
-                should_seek_vlc = is_final or (now_m - last_scrub_vlc >= 0.25)
-            else:
-                should_seek_vlc = is_final
-
-            if should_seek_vlc:
-                self._last_scrub_vlc_seek_ts = now_m
-                try:
-                    if clip is None:
-                        if self._is_playing():
-                            self._in_gap_playback = True
-                            self._gap_last_wall_ts = time.monotonic()
-                            if self.media_player.is_playing():
-                                self.media_player.pause()
-                    else:
-                        self._in_gap_playback = False
-                        is_playing = self._is_playing()
-                        self._playback_seek_pending = is_playing
-                        self._playback_seek_start_ts = now_m
-                        self._playback_seek_target_ms = target_ms
-                        self._playback_seek_target_tl = tl_sec
-                        self._playback_seek_initial_ms = self.media_player.get_time()
-                        self._playback_seek_first_seen_ms = None
-                        self._vlc_last_set_time_ms = target_ms
-                        self.media_player.set_time(target_ms)
-                        self._apply_active_clip_playback_fx(clip)
-                except Exception:
-                    pass
-
-            if hasattr(self, "_sync_a1_audio_playback"):
-                self._sync_a1_audio_playback(tl_sec, self._is_playing())
-            if hasattr(self, "_sync_aux_audio_playback"):
-                self._sync_aux_audio_playback(tl_sec, self._is_playing())
-
-        if clip is None:
+    def _on_nle_timeline_scrub(self, tl_sec, is_final):
+        if not getattr(self, "_scrub_active", False):
+            self._scrub_resume = self._is_playing()
+            self._scrub_active = True
+            self._cancel_playback_tick()
+            self._pause_outputs()
+            self._transport_running = False
+            self._is_user_paused = True
+        total = self._edited_total_duration()
+        tl = max(0.0, min(total, float(tl_sec)))
+        self._publish_position(tl, auto_follow=False)
+        idx, clip, src = self._map_timeline(tl)
+        self.active_playback_clip_idx = idx
+        self._show_studio_canvas()
+        if is_final:
+            resume = self._scrub_resume
+            self._scrub_active = False
+            self._seek_transport(tl, resume=resume)
+        elif clip is None:
             self._render_player_studio_canvas()
         else:
-            self._request_fast_preview_frame(src_sec, force=is_final)
+            self._request_fast_preview_frame(src)
+
 
     def _on_nle_timeline_select(self, sel_ref):
         self.player_canvas_selected = sel_ref
@@ -7280,18 +7083,16 @@ class SongCoverApp(
         self._refresh_master_export_summary()
         self._save_settings()
         self.trigger_step_autosave()
-        if hasattr(self, "_apply_active_clip_playback_fx"):
-            self._apply_active_clip_playback_fx()
-        if hasattr(self, "_sync_a1_audio_playback"):
-            self._sync_a1_audio_playback(self.nle_playhead_sec, self._is_playing())
-        if hasattr(self, "_sync_aux_audio_playback"):
-            self._sync_aux_audio_playback(self.nle_playhead_sec, self._is_playing())
-
-        _c_idx, cur_clip, src_sec = self.nle_project.timeline_to_source(self.nle_playhead_sec)
-        if cur_clip is None:
-            self._render_player_studio_canvas()
+        # Edits can change the active source, speed, gaps, or detached audio.
+        # Reconcile all outputs through the same transaction as a user seek.
+        if self.loaded_media_path == self.input_path and self.media_player:
+            self._seek_transport(self.nle_playhead_sec)
         else:
-            self._request_fast_preview_frame(src_sec)
+            _, clip, src = self._map_timeline(self.nle_playhead_sec)
+            if clip is None:
+                self._render_player_studio_canvas()
+            else:
+                self._request_fast_preview_frame(src)
 
     # -------------------------------------------------------------------------
     # Context-Sensitive Overlay Inspector (V4 Logos, V3 Text+, V2 Icons/Images)
@@ -8932,7 +8733,7 @@ class SongCoverApp(
                 if hasattr(self, "davinci_timeline"):
                     self.davinci_timeline.redraw()
                 if hasattr(self, "aux_audio_player") and self.aux_audio_player and item["muted"]:
-                    self.aux_audio_player.pause()
+                    self.aux_audio_player.set_pause(1)
                 self._refresh_master_export_summary()
 
             ttk.Checkbutton(
@@ -9137,196 +8938,44 @@ class SongCoverApp(
     # -------------------------------------------------------------------------
 
     def seek_relative(self, seconds):
-        if not self._single_media_file_selected():
-            return
-        tot = max(0.1, self._edited_total_duration() or float(self.media_duration or 0.0))
-        new_tl = max(0.0, min(max(0.0, tot - 0.05), self._current_timeline_seconds() + float(seconds)))
-        self.nle_playhead_sec = new_tl
-        self.timeline_var.set(new_tl)
-        if hasattr(self, "davinci_timeline"):
-            self.davinci_timeline.set_playhead(new_tl, auto_follow=True)
-        c_idx, clip, src_sec = self.nle_project.timeline_to_source(new_tl) if hasattr(self, "nle_project") else (0, None, new_tl)
-        self.active_playback_clip_idx = c_idx
-        if clip is None:
-            self._in_gap_playback = True
-            self._gap_last_wall_ts = time.monotonic()
-            if self.media_player and self.media_player.is_playing():
-                self.media_player.pause()
-        else:
-            self._in_gap_playback = False
-            target_ms = int(max(0.0, src_sec) * 1000)
-            self._vlc_last_ms = target_ms
-            self._vlc_last_perf = time.perf_counter()
-            self._vlc_smooth_sec = src_sec
-            self._playback_start_src_sec = src_sec
-            self._playback_start_wall_ts = time.monotonic()
-            self._playback_audio_started = True
-            is_playing = self._is_playing()
-            self._playback_seek_pending = is_playing
-            self._playback_seek_start_ts = time.monotonic()
-            self._playback_seek_target_ms = target_ms
-            self._playback_seek_target_tl = new_tl
-            self._playback_seek_initial_ms = self.media_player.get_time() if self.media_player else -1
-            self._vlc_seek_landed_ms = target_ms
-            self._vlc_last_set_time_ms = target_ms
-            if self.media_player and self.media_player.get_state() not in {vlc.State.Ended, vlc.State.Error, vlc.State.Stopped}:
-                self.media_player.set_time(target_ms)
-                self._apply_active_clip_playback_fx(clip)
-        self._refresh_timeline_text()
-        if not self._is_playing():
-            self._show_studio_canvas()
-            if clip is None:
-                self._render_player_studio_canvas()
-            else:
-                self._request_fast_preview_frame(src_sec, force=True)
+        if self._single_media_file_selected():
+            self._seek_transport(self._current_timeline_seconds() + float(seconds))
+
 
     def seek_to_start(self):
-        self._in_gap_playback = False
-        self._gap_last_wall_ts = 0.0
-        self.nle_playhead_sec = 0.0
-        self.timeline_var.set(0.0)
-        self.active_playback_clip_idx = 0
-        if hasattr(self, "davinci_timeline"):
-            self.davinci_timeline.set_playhead(0.0, auto_follow=True)
-        _idx, clip, src_sec = self.nle_project.timeline_to_source(0.0) if hasattr(self, "nle_project") else (0, None, 0.0)
-        target_ms = int(max(0.0, src_sec) * 1000)
-        self._vlc_last_ms = target_ms
-        self._vlc_clock_base_sec = src_sec
-        self._vlc_clock_base_perf = time.perf_counter()
-        self._vlc_smooth_sec = src_sec
-        self._playback_start_src_sec = src_sec
-        self._playback_start_wall_ts = time.monotonic()
-        self._playback_audio_started = True
-        is_playing = self._is_playing()
-        self._playback_seek_pending = is_playing
-        self._playback_seek_start_ts = time.monotonic()
-        self._playback_seek_target_ms = target_ms
-        self._playback_seek_target_tl = 0.0
-        self._playback_seek_initial_ms = self.media_player.get_time() if self.media_player else -1
-        self._vlc_seek_landed_ms = target_ms
-        self._vlc_last_set_time_ms = target_ms
-        if clip is None:
-            self._in_gap_playback = True
-            self._gap_last_wall_ts = time.monotonic()
-            if self.media_player and self.media_player.is_playing():
-                self.media_player.pause()
-        else:
-            if self.media_player and self.media_player.get_state() not in {vlc.State.Ended, vlc.State.Error, vlc.State.Stopped}:
-                self.media_player.set_time(target_ms)
-                self._apply_active_clip_playback_fx(clip)
-        self._refresh_timeline_text()
-        if not self._is_playing():
-            self._show_studio_canvas()
-            if clip is None:
-                self._render_player_studio_canvas()
-            else:
-                self._request_fast_preview_frame(max(0.05, src_sec), force=True)
+        if self._single_media_file_selected():
+            self._seek_transport(0.0)
+
 
     def seek_to_end(self):
-        self._in_gap_playback = False
-        self._gap_last_wall_ts = 0.0
-        if not self._single_media_file_selected():
-            return
-        tot = max(0.1, self._edited_total_duration() or float(self.media_duration or 0.0))
-        end_tl = max(0.0, tot - 0.15)
-        self.nle_playhead_sec = end_tl
-        self.timeline_var.set(end_tl)
-        if hasattr(self, "davinci_timeline"):
-            self.davinci_timeline.set_playhead(end_tl, auto_follow=True)
-        c_idx, clip, src_sec = self.nle_project.timeline_to_source(end_tl) if hasattr(self, "nle_project") else (0, None, end_tl)
-        self.active_playback_clip_idx = c_idx
-        target_ms = int(max(0.0, src_sec) * 1000)
-        self._vlc_last_ms = target_ms
-        self._vlc_clock_base_sec = src_sec
-        self._vlc_clock_base_perf = time.perf_counter()
-        self._vlc_smooth_sec = src_sec
-        self._playback_start_src_sec = src_sec
-        self._playback_start_wall_ts = time.monotonic()
-        self._playback_audio_started = True
-        is_playing = self._is_playing()
-        self._playback_seek_pending = is_playing
-        self._playback_seek_start_ts = time.monotonic()
-        self._playback_seek_target_ms = target_ms
-        self._playback_seek_target_tl = end_tl
-        self._playback_seek_initial_ms = self.media_player.get_time() if self.media_player else -1
-        self._vlc_seek_landed_ms = target_ms
-        self._vlc_last_set_time_ms = target_ms
-        if clip is None:
-            self._in_gap_playback = True
-            self._gap_last_wall_ts = time.monotonic()
-            if self.media_player and self.media_player.is_playing():
-                self.media_player.pause()
-        else:
-            if self.media_player and self.media_player.get_state() not in {vlc.State.Ended, vlc.State.Error, vlc.State.Stopped}:
-                self.media_player.set_time(target_ms)
-                self._apply_active_clip_playback_fx(clip)
-        self._refresh_timeline_text()
-        if not self._is_playing():
-            self._show_studio_canvas()
-            if clip is None:
-                self._render_player_studio_canvas()
-            else:
-                self._request_fast_preview_frame(max(0.05, src_sec), force=True)
+        if self._single_media_file_selected():
+            self._seek_transport(max(0.0, self._edited_total_duration() - 0.001))
+
 
     def seek_timeline_to(self, target_sec):
-        if not self._single_media_file_selected():
-            return
-        tot = max(0.1, self._edited_total_duration() or float(self.media_duration or 0.0))
-        new_tl = max(0.0, min(max(0.0, tot - 0.05), float(target_sec)))
-        self.nle_playhead_sec = new_tl
-        self.timeline_var.set(new_tl)
-        if hasattr(self, "davinci_timeline"):
-            self.davinci_timeline.set_playhead(new_tl, auto_follow=True)
-        c_idx, clip, src_sec = self.nle_project.timeline_to_source(new_tl) if hasattr(self, "nle_project") else (0, None, new_tl)
-        self.active_playback_clip_idx = c_idx
-        target_ms = int(max(0.0, src_sec) * 1000)
-        self._vlc_last_ms = target_ms
-        self._vlc_clock_base_sec = src_sec
-        self._vlc_clock_base_perf = time.perf_counter()
-        self._vlc_smooth_sec = src_sec
-        self._playback_start_src_sec = src_sec
-        self._playback_start_wall_ts = time.monotonic()
-        self._playback_audio_started = True
-        is_playing = self._is_playing()
-        self._playback_seek_pending = is_playing
-        self._playback_seek_start_ts = time.monotonic()
-        self._playback_seek_target_ms = target_ms
-        self._playback_seek_target_tl = new_tl
-        self._playback_seek_initial_ms = self.media_player.get_time() if self.media_player else -1
-        self._vlc_seek_landed_ms = target_ms
-        self._vlc_last_set_time_ms = target_ms
-        if clip is None:
-            self._in_gap_playback = True
-            self._gap_last_wall_ts = time.monotonic()
-            if self.media_player and self.media_player.is_playing():
-                self.media_player.pause()
-        else:
-            self._in_gap_playback = False
-            if self.media_player and self.media_player.get_state() not in {vlc.State.Ended, vlc.State.Error, vlc.State.Stopped}:
-                self.media_player.set_time(target_ms)
-                self._apply_active_clip_playback_fx(clip)
-        self._refresh_timeline_text()
-        if not self._is_playing():
-            self._show_studio_canvas()
-            if clip is None:
-                self._render_player_studio_canvas()
-            else:
-                self._request_fast_preview_frame(src_sec, force=True)
-        if getattr(self, "_theater_dialog", None) and self._theater_dialog.winfo_exists():
-            self._theater_dialog.refresh_preview()
+        if self._single_media_file_selected():
+            self._seek_transport(float(target_sec))
+
 
     def _sync_render_playhead_safe(self, tl_sec: float):
-        """Zero-lag timeline playhead and timecode visual sync during video export."""
+        """Zero-lag timeline playhead, preview frame, and timecode visual sync during video export."""
         try:
             sec = max(0.0, float(tl_sec or 0.0))
+            self.nle_playhead_sec = sec
             if hasattr(self, "davinci_timeline") and self.davinci_timeline.winfo_exists():
                 self.davinci_timeline.set_playhead(sec, auto_follow=True)
             if hasattr(self, "timeline_var"):
                 self.timeline_var.set(sec)
             if hasattr(self, "_refresh_timeline_text"):
-                self._refresh_timeline_text()
+                self._refresh_timeline_text(playhead_only=True)
             if hasattr(self, "_draw_player_visual_timeline"):
-                self._draw_player_visual_timeline()
+                self._draw_player_visual_timeline(playhead_only=True)
+            if hasattr(self, "nle_project") and hasattr(self, "_request_fast_preview_frame"):
+                _idx, _c, src_sec = self.nle_project.timeline_to_source(sec)
+                if _c is not None:
+                    self._request_fast_preview_frame(src_sec, force=False)
+                elif hasattr(self, "_render_player_studio_canvas"):
+                    self._render_player_studio_canvas()
         except Exception:
             pass
 
@@ -9521,6 +9170,15 @@ class SongCoverApp(
     def start_video_conversion(self):
         if self.worker and self.worker.is_alive():
             return
+        # Ensure video playback is stopped / paused first before starting export
+        try:
+            if hasattr(self, "pause_playback"):
+                if (hasattr(self, "_is_playing") and self._is_playing()) or \
+                   (hasattr(self, "media_player") and self.media_player and hasattr(self.media_player, "is_playing") and self.media_player.is_playing()) or \
+                   getattr(self, "_transport_running", False):
+                    self.pause_playback()
+        except Exception:
+            pass
         video_files = self.video_files()
         if not self.input_path or not video_files:
             modern_showwarning(self, title=self.text("app_title"), message=self.text("no_videos"))
@@ -9711,6 +9369,15 @@ class SongCoverApp(
     def start_trim(self):
         if self.worker and self.worker.is_alive():
             return
+        # Ensure video playback is stopped / paused first before starting export
+        try:
+            if hasattr(self, "pause_playback"):
+                if (hasattr(self, "_is_playing") and self._is_playing()) or \
+                   (hasattr(self, "media_player") and self.media_player and hasattr(self.media_player, "is_playing") and self.media_player.is_playing()) or \
+                   getattr(self, "_transport_running", False):
+                    self.pause_playback()
+        except Exception:
+            pass
         if not self.input_path or not self.input_path.is_file():
             modern_showwarning(self, title=self.text("app_title"), message=self.text("choose_single_trim"))
             return
@@ -10817,6 +10484,101 @@ class SongCoverApp(
         try:
             self.bind_class("TScale", "<Button-1>", self._handle_global_scale_jump)
             self.bind_class("TScale", "<B1-Motion>", self._handle_global_scale_jump)
+        except Exception:
+            pass
+
+        # Disable accidental selection changes when scrolling mouse wheel over any dropdown/combobox or spinbox
+        for cb_cls in ("Combobox", "TCombobox", "Spinbox", "TSpinbox"):
+            for evt in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                try:
+                    self.unbind_class(cb_cls, evt)
+                except Exception:
+                    pass
+
+        # Global mouse wheel routing for settings/inspector panel
+        try:
+            self.bind_all("<MouseWheel>", self._on_global_mousewheel, add="+")
+            self.bind_all("<Button-4>", self._on_global_mousewheel, add="+")
+            self.bind_all("<Button-5>", self._on_global_mousewheel, add="+")
+        except Exception:
+            pass
+
+    def _update_inspector_scrollregion(self):
+        """Recalculates scrollregion for the inspector panel and updates vertical scrollbar visibility."""
+        if not hasattr(self, "inspector_canvas") or not hasattr(self, "dynamic_inspector_host"):
+            return
+        try:
+            self.dynamic_inspector_host.update_idletasks()
+            bbox = self.inspector_canvas.bbox("all")
+            if bbox:
+                self.inspector_canvas.configure(scrollregion=bbox)
+                canv_h = self.inspector_canvas.winfo_height()
+                content_h = bbox[3] - bbox[1]
+                if hasattr(self, "inspector_scroll") and self.inspector_scroll:
+                    if canv_h > 40 and content_h > (canv_h + 4):
+                        self.inspector_scroll.grid(row=0, column=1, sticky="ns")
+                    else:
+                        self.inspector_scroll.grid_remove()
+        except Exception:
+            pass
+
+    def _on_inspector_mousewheel(self, event):
+        """Scrolls the inspector canvas smoothly with the mouse wheel."""
+        insp_canvas = getattr(self, "inspector_canvas", None)
+        if not insp_canvas:
+            return
+        try:
+            bbox = insp_canvas.bbox("all")
+            canv_h = insp_canvas.winfo_height()
+            content_h = (bbox[3] - bbox[1]) if bbox else 0
+            if bbox and canv_h > 40 and content_h > canv_h:
+                delta = getattr(event, "delta", 0)
+                if not delta:
+                    num = getattr(event, "num", None)
+                    if num == 4:
+                        delta = 120
+                    elif num == 5:
+                        delta = -120
+                if delta:
+                    step = int(-1 * (delta / 120)) * 3
+                    if step == 0:
+                        step = -3 if delta > 0 else 3
+                    insp_canvas.yview_scroll(step, "units")
+                    return "break"
+        except Exception:
+            pass
+
+    def _on_global_mousewheel(self, event):
+        """
+        Global mouse wheel router:
+        - When hovering anywhere over the inspector/settings panel (or its child widgets),
+          scrolls the inspector canvas without accidentally altering any dropdown choices.
+        - Prevents Comboboxes from cycling through their values on mouse wheel.
+        """
+        try:
+            target = None
+            if hasattr(event, "x_root") and hasattr(event, "y_root"):
+                target = self.winfo_containing(event.x_root, event.y_root)
+            if target is None:
+                target = getattr(event, "widget", None)
+            if not target:
+                return
+
+            target_str = str(target)
+            # If the user is scrolling inside an open combobox popdown list, allow default listbox scrolling
+            if "popdown" in target_str:
+                return
+
+            insp_canvas = getattr(self, "inspector_canvas", None)
+            insp_panel = getattr(self, "inspector_panel", None)
+            insp_wrapper = getattr(self, "inspector_host_wrapper", None)
+
+            if insp_canvas and (insp_wrapper or insp_panel):
+                p_wrap = str(insp_wrapper) if insp_wrapper else ""
+                p_pan = str(insp_panel) if insp_panel else ""
+                if (p_wrap and (target_str == p_wrap or target_str.startswith(p_wrap + "."))) or \
+                   (p_pan and (target_str == p_pan or target_str.startswith(p_pan + "."))):
+                    return self._on_inspector_mousewheel(event)
         except Exception:
             pass
 

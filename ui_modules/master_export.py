@@ -567,6 +567,17 @@ class MasterExportMixin:
     def start_master_export(self):
         if self.worker and self.worker.is_alive():
             return
+
+        # Ensure video playback is stopped / paused first before starting export
+        try:
+            if hasattr(self, "pause_playback"):
+                if (hasattr(self, "_is_playing") and self._is_playing()) or \
+                   (hasattr(self, "media_player") and self.media_player and hasattr(self.media_player, "is_playing") and self.media_player.is_playing()) or \
+                   getattr(self, "_transport_running", False):
+                    self.pause_playback()
+        except Exception:
+            pass
+
         if not self.input_path or not self.input_path.is_file() or not convert.has_video_stream(self.input_path):
             messagebox.showwarning(self.text("app_title"), self.text("video_required"))
             return
@@ -942,6 +953,7 @@ class MasterExportMixin:
                 custom_export_name = c_nm
 
         custom_export_name = re.sub(r'[\\/*?:"<>|]', '_', custom_export_name).strip()
+        render_tl_base = float(selected_clip.get("tl_start", 0.0)) if (is_clip_only and selected_clip) else float(start_seconds or 0.0)
 
         self.worker = threading.Thread(
             target=self._run_master_export,
@@ -971,6 +983,7 @@ class MasterExportMixin:
                 export_audio_items,
                 a1_muted,
                 custom_export_name,
+                render_tl_base,
             ),
             daemon=True,
         )
@@ -1003,6 +1016,7 @@ class MasterExportMixin:
         export_audio_items=None,
         a1_muted=False,
         custom_export_name="",
+        render_tl_base=None,
     ):
         export_audio_items = export_audio_items or []
         a1_muted = bool(a1_muted)
@@ -1200,6 +1214,12 @@ class MasterExportMixin:
                         chunk_p = (1.0 / float(total_clips)) * clip_p
                         eff_pct = min(99, int(base_p + chunk_p))
 
+                        target_tl_sec = float(c_tl_start) + float(cur_s or 0.0)
+                        try:
+                            self.after(0, lambda s=target_tl_sec: self._sync_render_playhead_safe(s))
+                        except Exception:
+                            pass
+
                         if now_wall - _last_batch_sync[0] >= 0.25:
                             _last_batch_sync[0] = now_wall
                             elapsed_s = max(0.1, now_wall - getattr(self, "run_started_at", now_wall))
@@ -1338,7 +1358,10 @@ class MasterExportMixin:
             _last_render_playhead_sync = [0.0]
             _last_ui_sync = [0.0]
             _smoothed_export_rem = [None]
-            _render_tl_base = float(start_seconds or 0.0)
+            if render_tl_base is not None:
+                _render_tl_base = float(render_tl_base)
+            else:
+                _render_tl_base = float(start_seconds or 0.0)
             self._master_export_rendering = True
 
             def _prog(pct, cur_s, tot_s):
