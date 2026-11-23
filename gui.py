@@ -6521,15 +6521,16 @@ class SongCoverApp(
             saved_time = rec_data.get("saved_at_readable", "")
             is_ar = self.language_var.get() == "العربية"
 
+            title = "استعادة جلسة عمل سابقة" if is_ar else "Recover Previous Session"
             msg = (
-                f"🚨 تم العثور على جلسة عمل سابقة غير محفوظة (تم إغلاق البرنامج بالخطأ أو فجأة)!\n\n"
-                f"📁 اسم الفيديو: {m_path.name}\n"
-                f"✂️ عدد المقاطع في التايم لاين: {n_clips} مقاطع\n"
-                f"⏱️ تاريخ آخر حفظ: {saved_time}\n\n"
+                f"تم العثور على جلسة عمل سابقة غير محفوظة (أُغلق البرنامج فجأة):\n\n"
+                f"\u200f📁 اسم الفيديو:\u200f \u202a{m_path.name}\u202c\n"
+                f"\u200f✂️ عدد المقاطع في التايم لاين:\u200f {n_clips} مقاطع\n"
+                f"\u200f⏱️ تاريخ آخر حفظ:\u200f \u202a{saved_time}\u202c\n\n"
                 f"هل تود استعادة جميع التعديلات ومتابعة العمل من حيث توقفت؟"
                 if is_ar
                 else
-                f"🚨 An unsaved previous session was recovered (app closed unexpectedly)!\n\n"
+                f"An unsaved previous session was recovered (app closed unexpectedly):\n\n"
                 f"📁 Video: {m_path.name}\n"
                 f"✂️ Timeline Clips: {n_clips} clips\n"
                 f"⏱️ Last Autosave: {saved_time}\n\n"
@@ -6539,7 +6540,7 @@ class SongCoverApp(
             from ui_dialogs.modern_prompt_dialog import modern_askyesno
             if modern_askyesno(
                 self,
-                title=self.text("app_title"),
+                title=title,
                 message=msg,
                 confirm_text="استعادة الجلسة" if is_ar else "Restore Session",
                 cancel_text="تجاهل" if is_ar else "Ignore",
@@ -6616,11 +6617,12 @@ class SongCoverApp(
         m_name = Path(data["media_path"]).name
         n_clips = len(data.get("nle_project", {}).get("clips", []))
         time_str = data.get("saved_at_readable", "")
+        title = "استعادة جلسة عمل سابقة" if is_ar else "Restore Saved Session"
         q = (
             f"هل تريد استعادة آخر جلسة عمل محفوظة؟\n\n"
-            f"📁 الملف: {m_name}\n"
-            f"✂️ المقاطع: {n_clips}\n"
-            f"⏱️ الحفظ: {time_str}"
+            f"\u200f📁 الملف:\u200f \u202a{m_name}\u202c\n"
+            f"\u200f✂️ المقاطع:\u200f {n_clips}\n"
+            f"\u200f⏱️ الحفظ:\u200f \u202a{time_str}\u202c"
             if is_ar else
             f"Restore last saved session?\n\n"
             f"📁 Video: {m_name}\n"
@@ -6630,7 +6632,7 @@ class SongCoverApp(
         from ui_dialogs.modern_prompt_dialog import modern_askyesno
         if modern_askyesno(
             self,
-            title=self.text("app_title"),
+            title=title,
             message=q,
             confirm_text="استعادة الجلسة" if is_ar else "Restore Session",
             cancel_text="إلغاء" if is_ar else "Cancel",

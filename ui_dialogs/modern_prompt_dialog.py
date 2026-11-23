@@ -15,10 +15,13 @@ from ui_modules.bidi_text import BidiCanvasText
 def center_window(window, parent=None, min_w=None, min_h=None):
     """
     Universally centers any Toplevel window on screen or relative to its parent window.
-    Ensures windows never open in screen corners or off-screen.
+    Ensures windows never open in screen corners or off-screen, and never clip their content.
     """
     try:
         window.update_idletasks()
+        req_w = window.winfo_reqwidth()
+        req_h = window.winfo_reqheight()
+
         w = 0
         h = 0
         geom = window.geometry()
@@ -31,15 +34,19 @@ def center_window(window, parent=None, min_w=None, min_h=None):
                     h = int(wh[1])
             except Exception:
                 pass
-        if w <= 50:
-            w = window.winfo_reqwidth()
-        if h <= 50:
-            h = window.winfo_reqheight()
+
+        if req_w > w:
+            w = req_w
+        if req_h > h:
+            h = req_h
 
         if min_w and w < min_w:
             w = min_w
         if min_h and h < min_h:
             h = min_h
+
+        w = max(440, w + 12)
+        h = max(180, h + 10)
 
         # Determine target parent bounds
         top_parent = parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else parent
@@ -252,8 +259,8 @@ class ModernConfirmDialog(tk.Toplevel):
         cancel_text: Optional[str] = None,
         is_danger: bool = False,
         icon: str = "❓",
-        width: int = 490,
-        height: int = 200,
+        width: int = 540,
+        height: Optional[int] = None,
     ):
         top_parent = parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else parent
         super().__init__(top_parent)
@@ -262,8 +269,6 @@ class ModernConfirmDialog(tk.Toplevel):
         self.result: bool = False
 
         self.title(f"{icon} {title}")
-        self.geometry(f"{width}x{height}")
-        self.minsize(420, 175)
         self.configure(bg="#161920")
         self.transient(top_parent)
 
@@ -273,7 +278,19 @@ class ModernConfirmDialog(tk.Toplevel):
             top_parent._apply_theme_to_toplevel(self)
 
         self._build_ui(title, message, confirm_text, cancel_text, is_danger, icon)
-        center_window(self, parent=top_parent, min_w=width, min_h=height)
+
+        # Dynamically calculate required window bounds so nothing is ever clipped:
+        self.update_idletasks()
+        req_w = max(width, self.winfo_reqwidth() + 20)
+        line_count = len(str(message).splitlines())
+        calc_h = max(240, 150 + line_count * 24)
+        req_h = max(calc_h, self.winfo_reqheight() + 15)
+        if height is not None:
+            req_h = max(height, req_h)
+
+        self.geometry(f"{req_w}x{req_h}")
+        self.minsize(440, 200)
+        center_window(self, parent=top_parent, min_w=req_w, min_h=req_h)
 
         self.protocol("WM_DELETE_WINDOW", self._on_cancel)
         self.bind("<Escape>", lambda _e: self._on_cancel())
@@ -284,7 +301,7 @@ class ModernConfirmDialog(tk.Toplevel):
 
     def _build_ui(self, title, message, confirm_text, cancel_text, is_danger, icon):
         hdr_fg = "#f85149" if is_danger else "#58a6ff"
-        hdr = tk.Frame(self, bg="#0d1117", padx=16, pady=9, highlightthickness=1, highlightbackground="#30363d")
+        hdr = tk.Frame(self, bg="#0d1117", padx=18, pady=10, highlightthickness=1, highlightbackground="#30363d")
         hdr.pack(fill="x")
 
         lbl_t = tk.Label(
@@ -296,22 +313,12 @@ class ModernConfirmDialog(tk.Toplevel):
         )
         lbl_t.pack(anchor="e" if self.is_ar else "w")
 
-        body = tk.Frame(self, bg="#161920", padx=20, pady=16)
+        body = tk.Frame(self, bg="#161920", padx=22, pady=16)
         body.pack(fill="both", expand=True)
 
-        lbl_msg = tk.Label(
-            body,
-            text=message,
-            font=("Segoe UI", 10),
-            bg="#161920",
-            fg="#f0f6fc",
-            justify="right" if self.is_ar else "left",
-            wraplength=440,
-        )
-        lbl_msg.pack(anchor="e" if self.is_ar else "w", fill="x", pady=(0, 16))
-
+        # 1. ALWAYS PACK ACTION BUTTONS TO THE BOTTOM FIRST SO THEY CAN NEVER BE CLIPPED!
         btn_bar = tk.Frame(body, bg="#161920")
-        btn_bar.pack(fill="x", side="bottom")
+        btn_bar.pack(fill="x", side="bottom", pady=(14, 0))
 
         if confirm_text is None:
             confirm_text = ("إيقاف وإغلاق" if is_danger else "نعم") if self.is_ar else ("Stop & Exit" if is_danger else "Yes")
@@ -328,11 +335,11 @@ class ModernConfirmDialog(tk.Toplevel):
             activeforeground="#ffffff",
             font=("Segoe UI", 9, "bold"),
             relief="flat",
-            padx=16,
-            pady=5,
+            padx=18,
+            pady=6,
             cursor="hand2",
         )
-        btn_ok.pack(side="left" if not self.is_ar else "right", padx=(0, 8) if not self.is_ar else (8, 0))
+        btn_ok.pack(side="left" if not self.is_ar else "right", padx=(0, 10) if not self.is_ar else (10, 0))
 
         btn_cancel = tk.Button(
             btn_bar,
@@ -344,12 +351,44 @@ class ModernConfirmDialog(tk.Toplevel):
             activeforeground="#ffffff",
             font=("Segoe UI", 9),
             relief="flat",
-            padx=14,
-            pady=5,
+            padx=16,
+            pady=6,
             cursor="hand2",
         )
         btn_cancel.pack(side="left" if not self.is_ar else "right")
         btn_cancel.focus_set()
+
+        # 2. PACK MESSAGE IN REMAINING SPACE
+        msg_frame = tk.Frame(body, bg="#161920")
+        msg_frame.pack(fill="both", expand=True)
+
+        lines = str(message).splitlines()
+        if len(lines) > 9:
+            txt_box = tk.Text(
+                msg_frame,
+                font=("Segoe UI", 10),
+                bg="#1c2128",
+                fg="#f0f6fc",
+                wrap="word",
+                height=min(12, max(6, len(lines))),
+                relief="flat",
+                padx=10,
+                pady=8,
+            )
+            txt_box.insert("1.0", message)
+            txt_box.configure(state="disabled")
+            txt_box.pack(fill="both", expand=True)
+        else:
+            lbl_msg = tk.Label(
+                msg_frame,
+                text=message,
+                font=("Segoe UI", 10),
+                bg="#161920",
+                fg="#f0f6fc",
+                justify="right" if self.is_ar else "left",
+                wraplength=480,
+            )
+            lbl_msg.pack(anchor="e" if self.is_ar else "w", fill="both", expand=True)
 
     def _on_confirm(self):
         self.result = True
@@ -432,8 +471,8 @@ class ModernInfoDialog(tk.Toplevel):
         button_text: Optional[str] = None,
         icon: str = "ℹ️",
         mode: str = "info",  # "info", "success", "warning", "error"
-        width: int = 500,
-        height: int = 220,
+        width: int = 540,
+        height: Optional[int] = None,
     ):
         top_parent = parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else parent
         super().__init__(top_parent)
@@ -441,14 +480,7 @@ class ModernInfoDialog(tk.Toplevel):
         self.is_ar = is_ar
         self.mode = mode
 
-        # Auto-calc height based on message lines
-        line_count = len(str(message).splitlines())
-        if line_count > 4:
-            height = min(420, 220 + (line_count - 4) * 22)
-
         self.title(f"{icon} {title}")
-        self.geometry(f"{width}x{height}")
-        self.minsize(420, 180)
         self.configure(bg="#161920")
         self.transient(top_parent)
 
@@ -458,7 +490,18 @@ class ModernInfoDialog(tk.Toplevel):
             top_parent._apply_theme_to_toplevel(self)
 
         self._build_ui(title, message, button_text, icon, mode)
-        center_window(self, parent=top_parent, min_w=width, min_h=height)
+
+        self.update_idletasks()
+        req_w = max(width, self.winfo_reqwidth() + 20)
+        line_count = len(str(message).splitlines())
+        calc_h = max(220, 140 + line_count * 22)
+        req_h = max(calc_h, self.winfo_reqheight() + 15)
+        if height is not None:
+            req_h = max(height, req_h)
+
+        self.geometry(f"{req_w}x{req_h}")
+        self.minsize(440, 180)
+        center_window(self, parent=top_parent, min_w=req_w, min_h=req_h)
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Escape>", lambda _e: self._on_close())
@@ -486,7 +529,7 @@ class ModernInfoDialog(tk.Toplevel):
             btn_bg = "#1f6feb"
             btn_active = "#388bfd"
 
-        hdr = tk.Frame(self, bg="#0d1117", padx=16, pady=9, highlightthickness=1, highlightbackground="#30363d")
+        hdr = tk.Frame(self, bg="#0d1117", padx=18, pady=10, highlightthickness=1, highlightbackground="#30363d")
         hdr.pack(fill="x")
 
         lbl_t = tk.Label(
@@ -498,11 +541,36 @@ class ModernInfoDialog(tk.Toplevel):
         )
         lbl_t.pack(anchor="e" if self.is_ar else "w")
 
-        body = tk.Frame(self, bg="#161920", padx=20, pady=16)
+        body = tk.Frame(self, bg="#161920", padx=22, pady=16)
         body.pack(fill="both", expand=True)
 
+        # 1. ALWAYS PACK ACTION BUTTON FIRST TO BOTTOM!
+        btn_bar = tk.Frame(body, bg="#161920")
+        btn_bar.pack(fill="x", side="bottom", pady=(14, 0))
+
+        if button_text is None:
+            button_text = "حسناً" if self.is_ar else "OK"
+
+        btn_ok = tk.Button(
+            btn_bar,
+            text=f"✓ {button_text}",
+            command=self._on_close,
+            bg=btn_bg,
+            fg="#ffffff",
+            activebackground=btn_active,
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=20,
+            pady=5,
+            cursor="hand2",
+        )
+        btn_ok.pack(side="left" if not self.is_ar else "right")
+        btn_ok.focus_set()
+
+        # 2. PACK MESSAGE CONTAINER IN REMAINING SPACE
         msg_frame = tk.Frame(body, bg="#161920")
-        msg_frame.pack(fill="both", expand=True, pady=(0, 16))
+        msg_frame.pack(fill="both", expand=True)
 
         lines = str(message).splitlines()
         if len(lines) > 8:
@@ -528,32 +596,9 @@ class ModernInfoDialog(tk.Toplevel):
                 bg="#161920",
                 fg="#f0f6fc",
                 justify="right" if self.is_ar else "left",
-                wraplength=440,
+                wraplength=480,
             )
-            lbl_msg.pack(anchor="e" if self.is_ar else "w", fill="x")
-
-        btn_bar = tk.Frame(body, bg="#161920")
-        btn_bar.pack(fill="x", side="bottom")
-
-        if button_text is None:
-            button_text = "حسناً" if self.is_ar else "OK"
-
-        btn_ok = tk.Button(
-            btn_bar,
-            text=f"✓ {button_text}",
-            command=self._on_close,
-            bg=btn_bg,
-            fg="#ffffff",
-            activebackground=btn_active,
-            activeforeground="#ffffff",
-            font=("Segoe UI", 9, "bold"),
-            relief="flat",
-            padx=20,
-            pady=5,
-            cursor="hand2",
-        )
-        btn_ok.pack(side="left" if not self.is_ar else "right")
-        btn_ok.focus_set()
+            lbl_msg.pack(anchor="e" if self.is_ar else "w", fill="both", expand=True)
 
     def _on_close(self):
         self.destroy()
