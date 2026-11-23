@@ -7161,6 +7161,7 @@ class SongCoverApp(
                         self._playback_seek_target_ms = target_ms
                         self._playback_seek_target_tl = tl_sec
                         self._playback_seek_initial_ms = self.media_player.get_time()
+                        self._playback_seek_first_seen_ms = None
                         self._vlc_last_set_time_ms = target_ms
                         self.media_player.set_time(target_ms)
                         self._apply_active_clip_playback_fx(clip)
