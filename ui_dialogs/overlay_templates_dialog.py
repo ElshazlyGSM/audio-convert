@@ -20,12 +20,14 @@ class OverlayTemplatesDialog(tk.Toplevel):
         self.selected_refs = set(selected_refs) if selected_refs else None
         is_ar = (getattr(self.app, "language_var", None) and self.app.language_var.get() == "العربية")
         self.is_ar = is_ar
+        is_dark = (getattr(self.app, "theme_var", None) and self.app.theme_var.get() == "dark")
+        self._init_palette(is_dark)
 
         self.title("⭐ قوالب عناصر التايم لاين والعلامة التجارية" if is_ar else "⭐ Timeline Overlays & Branding Templates")
         self.geometry("740x620")
         self.minsize(620, 500)
         self.transient(app)
-        self.configure(bg="#161920")
+        self.configure(bg=self.p_bg)
 
         if hasattr(self.app, "_apply_theme_to_toplevel"):
             self.app._apply_theme_to_toplevel(self)
@@ -37,17 +39,46 @@ class OverlayTemplatesDialog(tk.Toplevel):
         self._refresh_templates_list()
         center_window(self, parent=self.app)
 
+    def _init_palette(self, is_dark: bool):
+        self.is_dark = is_dark
+        if is_dark:
+            self.p_bg = "#161920"
+            self.p_hdr_bg = "#0d1117"
+            self.p_hdr_border = "#30363d"
+            self.p_card_bg = "#161920"
+            self.p_item_bg = "#161b22"
+            self.p_item_border = "#30363d"
+            self.p_canvas_bg = "#0d1117"
+            self.p_fg = "#e6edf3"
+            self.p_muted = "#8b949e"
+            self.p_btn_close_bg = "#21262d"
+            self.p_title_fg = "#58a6ff"
+            self.p_accent = "#1f6feb"
+        else:
+            self.p_bg = "#f0f0f0"
+            self.p_hdr_bg = "#ffffff"
+            self.p_hdr_border = "#d0d7de"
+            self.p_card_bg = "#ffffff"
+            self.p_item_bg = "#ffffff"
+            self.p_item_border = "#d0d7de"
+            self.p_canvas_bg = "#f6f8fa"
+            self.p_fg = "#1f2328"
+            self.p_muted = "#57606a"
+            self.p_btn_close_bg = "#eaeef2"
+            self.p_title_fg = "#0969da"
+            self.p_accent = "#0969da"
+
     def _build_ui(self):
         # ---------------- Header Banner ----------------
-        hdr = tk.Frame(self, bg="#0d1117", padx=16, pady=12, highlightthickness=1, highlightbackground="#30363d")
+        hdr = tk.Frame(self, bg=self.p_hdr_bg, padx=16, pady=12, highlightthickness=1, highlightbackground=self.p_hdr_border)
         hdr.pack(fill="x")
 
         lbl_title = tk.Label(
             hdr,
             text="⭐ قوالب عناصر التايم لاين والعلامة التجارية" if self.is_ar else "⭐ Timeline Overlays & Branding Templates",
             font=("Segoe UI", 12, "bold"),
-            bg="#0d1117",
-            fg="#58a6ff",
+            bg=self.p_hdr_bg,
+            fg=self.p_title_fg,
         )
         lbl_title.pack(anchor="w" if not self.is_ar else "e")
 
@@ -60,8 +91,8 @@ class OverlayTemplatesDialog(tk.Toplevel):
             hdr,
             text=desc_txt,
             font=("Segoe UI", 8),
-            bg="#0d1117",
-            fg="#8b949e",
+            bg=self.p_hdr_bg,
+            fg=self.p_muted,
         )
         lbl_desc.pack(anchor="w" if not self.is_ar else "e", pady=(2, 0))
 
@@ -75,13 +106,13 @@ class OverlayTemplatesDialog(tk.Toplevel):
         save_card = tk.LabelFrame(
             self,
             text=card_title,
-            bg="#161920",
-            fg="#79c0ff",
+            bg=self.p_card_bg,
+            fg=self.p_title_fg,
             font=("Segoe UI", 9, "bold"),
             padx=12,
             pady=8,
             highlightthickness=1,
-            highlightbackground="#30363d",
+            highlightbackground=self.p_hdr_border,
         )
         save_card.pack(fill="x", padx=14, pady=(10, 6))
 
@@ -114,13 +145,13 @@ class OverlayTemplatesDialog(tk.Toplevel):
             save_card,
             text=cur_summary,
             font=("Segoe UI", 8),
-            bg="#161920",
-            fg="#3fb950" if (c_logos + c_texts + c_media + c_audio) > 0 else "#8b949e",
+            bg=self.p_card_bg,
+            fg="#2ea043" if (c_logos + c_texts + c_media + c_audio) > 0 else self.p_muted,
         )
         lbl_cur.pack(anchor="w" if not self.is_ar else "e", pady=(0, 6))
 
         # Inputs Row 1: Name entry and Save button
-        row_name = tk.Frame(save_card, bg="#161920")
+        row_name = tk.Frame(save_card, bg=self.p_card_bg)
         row_name.pack(fill="x", pady=(2, 4))
 
         if has_sel:
@@ -149,8 +180,8 @@ class OverlayTemplatesDialog(tk.Toplevel):
         tk.Label(
             row_name,
             text="اسم القالب:" if self.is_ar else "Template Name:",
-            bg="#161920",
-            fg="#c9d1d9",
+            bg=self.p_card_bg,
+            fg=self.p_fg,
             font=("Segoe UI", 9, "bold"),
         ).pack(side="right" if self.is_ar else "left", padx=(0, 6) if self.is_ar else (6, 0))
 
@@ -160,17 +191,8 @@ class OverlayTemplatesDialog(tk.Toplevel):
             height=1,
             single_line=True,
             placeholder="اكتب اسم القالب هنا..." if self.is_ar else "Enter template name here...",
-            placeholder_fg="#6e7681",
-            bg="#0d1117",
-            fg="#ffffff",
-            insertbackground="#58a6ff",
-            selectbackground="#1f6feb",
-            selectforeground="#ffffff",
-            relief="solid",
-            bd=1,
-            highlightthickness=1,
-            highlightbackground="#30363d",
-            highlightcolor="#58a6ff",
+            placeholder_fg=self.p_muted,
+            is_dark=self.is_dark,
             font=("Segoe UI", 9),
             padx=8,
             pady=4,
@@ -180,18 +202,18 @@ class OverlayTemplatesDialog(tk.Toplevel):
         self.entry_name.bind("Return", lambda _e: self._on_save_clicked())
 
         # Inputs Row 2: Options (Auto-apply checkbox)
-        row_opts = tk.Frame(save_card, bg="#161920")
+        row_opts = tk.Frame(save_card, bg=self.p_card_bg)
         row_opts.pack(fill="x", pady=(2, 2))
 
         chk_auto = tk.Checkbutton(
             row_opts,
             text="⭐ " + ("تطبيق هذا القالب تلقائياً على أي فيديو جديد يتم فتحه" if self.is_ar else "Auto-apply this template on newly loaded videos"),
             variable=self.auto_var,
-            bg="#161920",
-            fg="#e3b341",
-            selectcolor="#1f6feb",
-            activebackground="#161920",
-            activeforeground="#ffffff",
+            bg=self.p_card_bg,
+            fg="#d97706" if not self.is_dark else "#e3b341",
+            selectcolor=self.p_accent,
+            activebackground=self.p_card_bg,
+            activeforeground=self.p_fg,
             font=("Segoe UI", 8),
             cursor="hand2",
         )
@@ -201,20 +223,20 @@ class OverlayTemplatesDialog(tk.Toplevel):
         list_card = tk.LabelFrame(
             self,
             text="📂 القوالب المحفوظة" if self.is_ar else "📂 Saved Templates",
-            bg="#161920",
-            fg="#79c0ff",
+            bg=self.p_card_bg,
+            fg=self.p_title_fg,
             font=("Segoe UI", 9, "bold"),
             padx=10,
             pady=8,
             highlightthickness=1,
-            highlightbackground="#30363d",
+            highlightbackground=self.p_hdr_border,
         )
         list_card.pack(fill="both", expand=True, padx=14, pady=4)
 
         # Scrollable container for template cards
-        self.canvas_scroll = tk.Canvas(list_card, bg="#0d1117", highlightthickness=0)
+        self.canvas_scroll = tk.Canvas(list_card, bg=self.p_canvas_bg, highlightthickness=0)
         self.scrollbar = ttk.Scrollbar(list_card, orient="vertical", command=self.canvas_scroll.yview)
-        self.scroll_frame = tk.Frame(self.canvas_scroll, bg="#0d1117")
+        self.scroll_frame = tk.Frame(self.canvas_scroll, bg=self.p_canvas_bg)
 
         self.scroll_frame.bind(
             "<Configure>",
@@ -228,18 +250,18 @@ class OverlayTemplatesDialog(tk.Toplevel):
         self.canvas_scroll.bind("<Configure>", lambda e: self.canvas_scroll.itemconfig(self.canvas_window, width=e.width))
 
         # ---------------- Footer Bar ----------------
-        ftr = tk.Frame(self, bg="#161920", padx=14, pady=8)
+        ftr = tk.Frame(self, bg=self.p_bg, padx=14, pady=8)
         ftr.pack(fill="x")
 
         chk_repl = tk.Checkbutton(
             ftr,
             text="استبدال العناصر الحالية عند تطبيق أي قالب" if self.is_ar else "Replace existing overlays on apply",
             variable=self.replace_var,
-            bg="#161920",
-            fg="#c9d1d9",
-            selectcolor="#1f6feb",
-            activebackground="#161920",
-            activeforeground="#ffffff",
+            bg=self.p_bg,
+            fg=self.p_fg,
+            selectcolor=self.p_accent,
+            activebackground=self.p_bg,
+            activeforeground=self.p_fg,
             font=("Segoe UI", 8),
             cursor="hand2",
         )
@@ -249,10 +271,10 @@ class OverlayTemplatesDialog(tk.Toplevel):
             ftr,
             text="إغلاق" if self.is_ar else "Close",
             command=self.destroy,
-            bg="#21262d",
-            fg="#c9d1d9",
-            activebackground="#30363d",
-            activeforeground="#ffffff",
+            bg=self.p_btn_close_bg,
+            fg=self.p_fg,
+            activebackground=self.p_hdr_border,
+            activeforeground=self.p_fg,
             font=("Segoe UI", 9),
             relief="flat",
             padx=14,
@@ -279,8 +301,8 @@ class OverlayTemplatesDialog(tk.Toplevel):
                     "Add logos, texts, or images to the timeline, then click 'Save Template' above!"
                 ),
                 font=("Segoe UI", 9),
-                bg="#0d1117",
-                fg="#8b949e",
+                bg=self.p_canvas_bg,
+                fg=self.p_muted,
                 justify="center",
                 pady=40,
             )
@@ -291,19 +313,19 @@ class OverlayTemplatesDialog(tk.Toplevel):
             self._render_template_card(t_name, t_data, is_auto=(t_name == auto_tpl))
 
     def _render_template_card(self, t_name: str, t_data: dict, is_auto: bool):
-        card = tk.Frame(self.scroll_frame, bg="#161b22", padx=10, pady=8, highlightthickness=1, highlightbackground="#30363d")
+        card = tk.Frame(self.scroll_frame, bg=self.p_item_bg, padx=10, pady=8, highlightthickness=1, highlightbackground=self.p_item_border)
         card.pack(fill="x", padx=6, pady=4)
 
         # Header of card: Name + Date + Auto badge
-        hdr_row = tk.Frame(card, bg="#161b22")
+        hdr_row = tk.Frame(card, bg=self.p_item_bg)
         hdr_row.pack(fill="x")
 
         title_lbl = tk.Label(
             hdr_row,
             text=f"📁 {t_name}",
             font=("Segoe UI", 10, "bold"),
-            bg="#161b22",
-            fg="#f0883e",
+            bg=self.p_item_bg,
+            fg="#f0883e" if self.is_dark else "#d97706",
         )
         title_lbl.pack(side="left" if not self.is_ar else "right")
 
@@ -325,8 +347,8 @@ class OverlayTemplatesDialog(tk.Toplevel):
                 hdr_row,
                 text=c_date,
                 font=("Consolas", 7),
-                bg="#161b22",
-                fg="#6e7681",
+                bg=self.p_item_bg,
+                fg=self.p_muted,
             )
             date_lbl.pack(side="right" if not self.is_ar else "left")
 
@@ -357,13 +379,13 @@ class OverlayTemplatesDialog(tk.Toplevel):
             card,
             text=badges_text,
             font=("Segoe UI", 8),
-            bg="#161b22",
-            fg="#8b949e",
+            bg=self.p_item_bg,
+            fg=self.p_muted,
         )
         lbl_badges.pack(anchor="w" if not self.is_ar else "e", pady=(3, 6))
 
         # Action Buttons row
-        btn_row = tk.Frame(card, bg="#161b22")
+        btn_row = tk.Frame(card, bg=self.p_item_bg)
         btn_row.pack(fill="x")
 
         # 1. Apply Now Button
@@ -371,9 +393,9 @@ class OverlayTemplatesDialog(tk.Toplevel):
             btn_row,
             text="⚡ تطبيق على التايم لاين" if self.is_ar else "⚡ Apply to Timeline",
             command=lambda n=t_name: self._on_apply_template(n),
-            bg="#1f6feb",
+            bg=self.p_accent,
             fg="#ffffff",
-            activebackground="#388bfd",
+            activebackground="#388bfd" if self.is_dark else "#218bff",
             activeforeground="#ffffff",
             font=("Segoe UI", 8, "bold"),
             relief="flat",
@@ -387,16 +409,17 @@ class OverlayTemplatesDialog(tk.Toplevel):
         auto_btn_txt = "⭐ إيقاف التلقائي" if is_auto else "⭐ تعيين كافتراضي تلقائي"
         if not self.is_ar:
             auto_btn_txt = "⭐ Disable Auto" if is_auto else "⭐ Set as Default Auto"
-        auto_btn_bg = "#238636" if is_auto else "#21262d"
+        auto_btn_bg = "#238636" if is_auto else (self.p_btn_close_bg)
+        auto_btn_fg = "#ffffff" if is_auto or self.is_dark else "#1f2328"
 
         btn_auto = tk.Button(
             btn_row,
             text=auto_btn_txt,
             command=lambda n=t_name, cur=is_auto: self._on_toggle_auto(n, cur),
             bg=auto_btn_bg,
-            fg="#ffffff",
-            activebackground="#30363d",
-            activeforeground="#ffffff",
+            fg=auto_btn_fg,
+            activebackground=self.p_hdr_border,
+            activeforeground=self.p_fg,
             font=("Segoe UI", 8),
             relief="flat",
             padx=8,
@@ -406,12 +429,14 @@ class OverlayTemplatesDialog(tk.Toplevel):
         btn_auto.pack(side="left" if not self.is_ar else "right", padx=4)
 
         # 3. Delete
+        del_bg = "#21262d" if self.is_dark else "#ffeef0"
+        del_fg = "#f85149" if self.is_dark else "#cf222e"
         btn_del = tk.Button(
             btn_row,
             text="🗑️ حذف" if self.is_ar else "🗑️ Delete",
             command=lambda n=t_name: self._on_delete_template(n),
-            bg="#21262d",
-            fg="#f85149",
+            bg=del_bg,
+            fg=del_fg,
             activebackground="#b62324",
             activeforeground="#ffffff",
             font=("Segoe UI", 8),

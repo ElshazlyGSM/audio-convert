@@ -26,12 +26,64 @@ class ShortcutsGuideDialog(tk.Toplevel):
             self.is_ar = True
             self.is_ar_fn = lambda: True
 
+        self.is_dark = True
+        try:
+            top_p = parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else parent
+            if top_p is not None and hasattr(top_p, "theme_var"):
+                self.is_dark = (top_p.theme_var.get() == "dark")
+        except Exception:
+            pass
+        if self.is_dark:
+            self._pal = {
+                "bg": "#12151c",
+                "hdr_bg": "#1a1f2c",
+                "hdr_border": "#2e384d",
+                "title_fg": "#ffffff",
+                "sub_fg": "#8b949e",
+                "accent": "#58a6ff",
+                "card_bg": "#181c26",
+                "card_border": "#272d3b",
+                "badge_bg": "#2d333b",
+                "card_title": "#79c0ff",
+                "row_title": "#e6edf3",
+                "body_fg": "#c9d1d9",
+                "footer_bg": "#161a23",
+                "btn_bg": "#21262d",
+                "btn_fg": "#ffffff",
+                "btn_active": "#30363d",
+            }
+        else:
+            self._pal = {
+                "bg": "#f5f6f8",
+                "hdr_bg": "#e8ecf2",
+                "hdr_border": "#d0d7de",
+                "title_fg": "#1f2328",
+                "sub_fg": "#57606a",
+                "accent": "#0969da",
+                "card_bg": "#ffffff",
+                "card_border": "#d0d7de",
+                "badge_bg": "#eaeef2",
+                "card_title": "#0969da",
+                "row_title": "#1f2328",
+                "body_fg": "#24292f",
+                "footer_bg": "#eaeef2",
+                "btn_bg": "#d8dee6",
+                "btn_fg": "#1f2328",
+                "btn_active": "#c9d1d9",
+            }
+
         title_text = "دليل الاختصارات والتعليمات الشامل للبرنامج" if self.is_ar else "Comprehensive Shortcuts & Application Guide"
         self.title(title_text)
         self.geometry("860x620")
         self.minsize(720, 500)
-        self.configure(bg="#12151c")
+        self.configure(bg=self._pal["bg"])
         self.transient(parent)
+        try:
+            top_p = parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else parent
+            if top_p is not None and hasattr(top_p, "_apply_theme_to_toplevel"):
+                top_p._apply_theme_to_toplevel(self)
+        except Exception:
+            pass
 
         self._build_ui()
         self._center_window(parent)
@@ -63,11 +115,12 @@ class ShortcutsGuideDialog(tk.Toplevel):
         self.geometry(f"+{x}+{y}")
 
     def _build_ui(self):
+        p = self._pal
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
         # ---------------- Header Bar ----------------
-        hdr = tk.Frame(self, bg="#1a1f2c", padx=16, pady=12, highlightthickness=1, highlightbackground="#2e384d")
+        hdr = tk.Frame(self, bg=p["hdr_bg"], padx=16, pady=12, highlightthickness=1, highlightbackground=p["hdr_border"])
         hdr.grid(row=0, column=0, sticky="ew")
         hdr.columnconfigure(1, weight=1)
 
@@ -75,11 +128,11 @@ class ShortcutsGuideDialog(tk.Toplevel):
             hdr,
             text="⌨️",
             font=("Segoe UI", 20),
-            bg="#1a1f2c",
-            fg="#58a6ff",
+            bg=p["hdr_bg"],
+            fg=p["accent"],
         ).pack(side="left" if not self.is_ar else "right", padx=(0, 10) if not self.is_ar else (10, 0))
 
-        title_frame = tk.Frame(hdr, bg="#1a1f2c")
+        title_frame = tk.Frame(hdr, bg=p["hdr_bg"])
         title_frame.pack(side="left" if not self.is_ar else "right", fill="both", expand=True)
 
         main_title = "دليل استخدام واختصارات استديو المونتاج والبرنامج" if self.is_ar else "Video Studio & App Shortcuts Guide"
@@ -89,8 +142,8 @@ class ShortcutsGuideDialog(tk.Toplevel):
             title_frame,
             text=main_title,
             font=("Segoe UI", 12, "bold"),
-            bg="#1a1f2c",
-            fg="#ffffff",
+            bg=p["hdr_bg"],
+            fg=p["title_fg"],
             anchor="w" if not self.is_ar else "e",
         ).pack(fill="x")
 
@@ -98,8 +151,8 @@ class ShortcutsGuideDialog(tk.Toplevel):
             title_frame,
             text=sub_title,
             font=("Segoe UI", 9),
-            bg="#1a1f2c",
-            fg="#8b949e",
+            bg=p["hdr_bg"],
+            fg=p["sub_fg"],
             anchor="w" if not self.is_ar else "e",
         ).pack(fill="x")
 
@@ -133,17 +186,18 @@ class ShortcutsGuideDialog(tk.Toplevel):
         self._build_export_tab(tab_export)
 
         # ---------------- Footer Bar ----------------
-        footer = tk.Frame(self, bg="#161a23", padx=16, pady=10, highlightthickness=1, highlightbackground="#2e384d")
+        p = self._pal
+        footer = tk.Frame(self, bg=p["footer_bg"], padx=16, pady=10, highlightthickness=1, highlightbackground=p["hdr_border"])
         footer.grid(row=2, column=0, sticky="ew")
 
         btn_close = tk.Button(
             footer,
             text="✖️ " + ("إغلاق الدليل" if self.is_ar else "Close Guide"),
             command=self.destroy,
-            bg="#21262d",
-            fg="#ffffff",
-            activebackground="#30363d",
-            activeforeground="#ffffff",
+            bg=p["btn_bg"],
+            fg=p["btn_fg"],
+            activebackground=p["btn_active"],
+            activeforeground=p["btn_fg"],
             relief="flat",
             bd=0,
             padx=16,
@@ -157,15 +211,16 @@ class ShortcutsGuideDialog(tk.Toplevel):
         tk.Label(
             footer,
             text=tip_lbl,
-            bg="#161a23",
-            fg="#58a6ff",
+            bg=p["footer_bg"],
+            fg=p["accent"],
             font=("Segoe UI", 9),
         ).pack(side="left" if not self.is_ar else "right", padx=8)
 
     def _create_scrollable_area(self, parent):
-        canvas = tk.Canvas(parent, bg="#12151c", highlightthickness=0)
+        p = self._pal
+        canvas = tk.Canvas(parent, bg=p["bg"], highlightthickness=0)
         v_scroll = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
-        content = tk.Frame(canvas, bg="#12151c")
+        content = tk.Frame(canvas, bg=p["bg"])
 
         content.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         c_win = canvas.create_window((0, 0), window=content, anchor="nw")
@@ -176,8 +231,10 @@ class ShortcutsGuideDialog(tk.Toplevel):
         v_scroll.pack(side="right", fill="y")
         return content
 
-    def _render_shortcut_row(self, parent, key_badge: str, title: str, desc: str, bg="#181c26"):
-        row = tk.Frame(parent, bg=bg, padx=10, pady=7, highlightthickness=1, highlightbackground="#272d3b")
+    def _render_shortcut_row(self, parent, key_badge: str, title: str, desc: str, bg=None):
+        p = self._pal
+        row_bg = bg or p["card_bg"]
+        row = tk.Frame(parent, bg=row_bg, padx=10, pady=7, highlightthickness=1, highlightbackground=p["card_border"])
         row.pack(fill="x", pady=2)
         row.columnconfigure(1, weight=1)
 
@@ -185,8 +242,8 @@ class ShortcutsGuideDialog(tk.Toplevel):
         badge = tk.Label(
             row,
             text=f" {key_badge} ",
-            bg="#2d333b",
-            fg="#58a6ff",
+            bg=p["badge_bg"],
+            fg=p["accent"],
             font=("Consolas", 10, "bold"),
             relief="solid",
             bd=1,
@@ -195,15 +252,15 @@ class ShortcutsGuideDialog(tk.Toplevel):
         )
         badge.pack(side="left" if not self.is_ar else "right", padx=6)
 
-        txt_frame = tk.Frame(row, bg=bg)
+        txt_frame = tk.Frame(row, bg=row_bg)
         txt_frame.pack(side="left" if not self.is_ar else "right", fill="both", expand=True, padx=8)
 
         tk.Label(
             txt_frame,
             text=title,
             font=("Segoe UI", 9, "bold"),
-            bg=bg,
-            fg="#e6edf3",
+            bg=row_bg,
+            fg=p["row_title"],
             anchor="w" if not self.is_ar else "e",
         ).pack(fill="x")
 
@@ -211,8 +268,8 @@ class ShortcutsGuideDialog(tk.Toplevel):
             txt_frame,
             text=desc,
             font=("Segoe UI", 8),
-            bg=bg,
-            fg="#8b949e",
+            bg=row_bg,
+            fg=p["sub_fg"],
             anchor="w" if not self.is_ar else "e",
         ).pack(fill="x")
 
@@ -305,15 +362,16 @@ class ShortcutsGuideDialog(tk.Toplevel):
             self._render_card(content, title, desc)
 
     def _render_card(self, parent, title: str, body: str):
-        card = tk.Frame(parent, bg="#181c26", padx=12, pady=10, highlightthickness=1, highlightbackground="#272d3b")
+        p = self._pal
+        card = tk.Frame(parent, bg=p["card_bg"], padx=12, pady=10, highlightthickness=1, highlightbackground=p["card_border"])
         card.pack(fill="x", pady=4)
 
         tk.Label(
             card,
             text=title,
             font=("Segoe UI", 10, "bold"),
-            bg="#181c26",
-            fg="#79c0ff",
+            bg=p["card_bg"],
+            fg=p["card_title"],
             anchor="w" if not self.is_ar else "e",
         ).pack(fill="x", pady=(0, 4))
 
@@ -321,8 +379,8 @@ class ShortcutsGuideDialog(tk.Toplevel):
             card,
             text=body,
             font=("Segoe UI", 9),
-            bg="#181c26",
-            fg="#c9d1d9",
+            bg=p["card_bg"],
+            fg=p["body_fg"],
             justify="left" if not self.is_ar else "right",
             anchor="w" if not self.is_ar else "e",
             wraplength=760,

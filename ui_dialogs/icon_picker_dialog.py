@@ -20,6 +20,7 @@ class IconPickerDialog(tk.Toplevel):
         self.parent = parent
         self.app = getattr(parent, "app", parent)
         self.is_ar = getattr(self.app, "language_var", tk.StringVar(value="العربية")).get() == "العربية"
+        self.is_dark = (getattr(self.app, "theme_var", None) and self.app.theme_var.get() == "dark")
 
         self.title("⭐ مكتبة الأيقونات والشارات الاحترافية" if self.is_ar else "⭐ Pro Icons & Badges Library")
         if hasattr(self.app, "_apply_theme_to_toplevel"):
@@ -81,9 +82,11 @@ class IconPickerDialog(tk.Toplevel):
         gal_frame.columnconfigure(0, weight=1)
         gal_frame.rowconfigure(0, weight=1)
 
-        self.gal_canvas = tk.Canvas(gal_frame, bg="#12161f", highlightthickness=1, highlightbackground="#30363d")
+        gal_bg = "#12161f" if self.is_dark else "#ffffff"
+        gal_bd = "#30363d" if self.is_dark else "#d0d7de"
+        self.gal_canvas = tk.Canvas(gal_frame, bg=gal_bg, highlightthickness=1, highlightbackground=gal_bd)
         self.gal_scroll = ttk.Scrollbar(gal_frame, orient="vertical", command=self.gal_canvas.yview)
-        self.gal_inner = tk.Frame(self.gal_canvas, bg="#12161f")
+        self.gal_inner = tk.Frame(self.gal_canvas, bg=gal_bg)
 
         self.gal_inner.bind(
             "<Configure>",
@@ -210,8 +213,14 @@ class IconPickerDialog(tk.Toplevel):
         for idx, (ikey, info) in enumerate(items):
             r, c = divmod(idx, cols)
             is_sel = (ikey == self.selected_key)
-            bg_col = "#1f3252" if is_sel else "#1a202c"
-            bd_col = "#58a6ff" if is_sel else "#2d3748"
+            if self.is_dark:
+                bg_col = "#1f3252" if is_sel else "#1a202c"
+                bd_col = "#58a6ff" if is_sel else "#2d3748"
+                tx_col = "#e6edf3"
+            else:
+                bg_col = "#ddf4ff" if is_sel else "#ffffff"
+                bd_col = "#0969da" if is_sel else "#d0d7de"
+                tx_col = "#1f2328"
 
             card = tk.Frame(
                 self.gal_inner,
@@ -237,7 +246,7 @@ class IconPickerDialog(tk.Toplevel):
             im_lbl.pack(pady=(2, 4))
 
             title_txt = info.get("label_ar" if self.is_ar else "label_en", ikey)
-            tx_lbl = tk.Label(card, text=title_txt, bg=bg_col, fg="#e6edf3", font=("Segoe UI", 8), wraplength=130, cursor="hand2")
+            tx_lbl = tk.Label(card, text=title_txt, bg=bg_col, fg=tx_col, font=("Segoe UI", 8), wraplength=130, cursor="hand2")
             tx_lbl.pack()
 
             for widget in (card, im_lbl, tx_lbl):
@@ -257,8 +266,12 @@ class IconPickerDialog(tk.Toplevel):
 
         for k, card in self._card_frames.items():
             is_sel = (k == key)
-            bg_col = "#1f3252" if is_sel else "#1a202c"
-            bd_col = "#58a6ff" if is_sel else "#2d3748"
+            if self.is_dark:
+                bg_col = "#1f3252" if is_sel else "#1a202c"
+                bd_col = "#58a6ff" if is_sel else "#2d3748"
+            else:
+                bg_col = "#ddf4ff" if is_sel else "#ffffff"
+                bd_col = "#0969da" if is_sel else "#d0d7de"
             card.configure(bg=bg_col, highlightthickness=2 if is_sel else 1, highlightbackground=bd_col)
             for ch in card.winfo_children():
                 ch.configure(bg=bg_col)

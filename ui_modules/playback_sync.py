@@ -367,7 +367,8 @@ class PlaybackSyncMixin:
         self._seek_transport(tl, resume=True)
 
     def _seek_transport(self, tl_sec, resume=None, gap_override=None,
-                        force_seek=False, target_clip=None, target_src=None):
+                        force_seek=False, target_clip=None, target_src=None,
+                        seamless=False):
         """The single seek transaction used by clicks, scrubs and shortcuts."""
         if resume is None:
             resume = self._is_playing()
@@ -379,6 +380,41 @@ class PlaybackSyncMixin:
             src = target_src if target_src is not None else float(target_clip.get("src_start", 0.0))
         else:
             idx, clip, src = self._map_timeline(tl)
+
+        is_gap = clip is None and bool(getattr(self.nle_project, "clips", []))
+        if gap_override is not None:
+            is_gap = gap_override
+        path = Path(clip.get("file_path") or self.input_path) if clip else self.input_path
+        player_path = getattr(self, "_preview_media_path", None)
+        new_media = player_path != path or (self.media_player and self.media_player.get_state() in {
+            vlc.State.Stopped, vlc.State.Error})
+
+        # In-flight seamless seam jump: when playback crosses a cut seam within the same media
+        # file, do NOT pause or blank the video surface. Seek the running player in-flight!
+        if seamless and resume and not is_gap and not new_media and self.media_player:
+            self._transport_running = True
+            self._is_user_paused = False
+            self._transport_waiting = False
+            self._publish_position(tl)
+            self.active_playback_clip_idx = idx
+            current_ms = self.media_player.get_time()
+            need_seek, target_ms = self.playhead_engine.prepare_seek(
+                tl, src, resume, current_ms, force_seek=force_seek, clip_idx=idx)
+            if need_seek or target_ms is not None:
+                self.media_player.set_time(target_ms if target_ms is not None else round(src * 1000))
+            self._apply_active_clip_playback_fx(clip)
+            self._prime_audio_tracks(tl, force=True)
+            self._transport_gap_target = False
+            self.play_started_at = time.monotonic()
+            self.apply_video_aspect_ratio()
+            self.apply_video_color_adjustments()
+            if hasattr(self, "_sync_transform_sliders_from_state"):
+                self._sync_transform_sliders_from_state()
+            self._refresh_play_button()
+            self._update_run_state()
+            self._schedule_playback_tick()
+            return
+
         self._cancel_playback_tick()
         self._pause_outputs()
         self._transport_running = bool(resume)
@@ -394,13 +430,6 @@ class PlaybackSyncMixin:
                                  getattr(self, "_preview_backend_error", "Preview runtime missing. Run: py -3.12 scripts/setup_mpv.py"))
             return
         self._pause_outputs()
-        is_gap = clip is None and bool(getattr(self.nle_project, "clips", []))
-        if gap_override is not None:
-            is_gap = gap_override
-        path = Path(clip.get("file_path") or self.input_path) if clip else self.input_path
-        player_path = getattr(self, "_preview_media_path", None)
-        new_media = player_path != path or self.media_player.get_state() in {
-            vlc.State.Stopped, vlc.State.Error}
         current_ms = -1 if new_media else self.media_player.get_time()
         need_seek, target_ms = self.playhead_engine.prepare_seek(
             tl, src, resume, current_ms, force_seek=force_seek, clip_idx=idx)
@@ -556,7 +585,8 @@ class PlaybackSyncMixin:
                                  gap_override=result.action == "GAP_ENTER",
                                  force_seek=True,
                                  target_clip=result.next_clip,
-                                 target_src=result.src_sec)
+                                 target_src=result.src_sec,
+                                 seamless=(result.action == "CLIP_SEAM"))
             return
         if result.action == "CLIP_SEAM":
             self._apply_active_clip_playback_fx(result.next_clip)

@@ -425,6 +425,9 @@ class StudioInspectorMixin:
         self.status_var.set(msg_scanning)
         if hasattr(self, "lbl_sil_auto_diag"):
             self.lbl_sil_auto_diag.configure(text=msg_scanning, foreground="#58a6ff")
+        if hasattr(self, "progress"):
+            self.progress.configure(mode="indeterminate")
+            self.progress.start(12)
 
         def worker():
             try:
@@ -432,6 +435,9 @@ class StudioInspectorMixin:
                 sug_db = res.get("suggested_noise_db", -35.0)
                 mean_db = res.get("mean_volume", -20.0)
                 def _apply():
+                    if hasattr(self, "progress"):
+                        self.progress.stop()
+                        self.progress.configure(mode="determinate", maximum=100, value=100)
                     self.silence_noise_db_var.set(sug_db)
                     self._on_silence_noise_changed()
                     msg = (
@@ -446,14 +452,19 @@ class StudioInspectorMixin:
                 self.after(0, _apply)
             except Exception as exc:
                 err_msg = f"خطأ: {exc}" if is_ar else f"Error: {exc}"
-                self.after(0, lambda: self.silence_summary_var.set(err_msg))
-                self.after(0, lambda: self.status_var.set(err_msg))
-                if hasattr(self, "lbl_sil_auto_diag"):
-                    self.after(0, lambda: self.lbl_sil_auto_diag.configure(text=err_msg, foreground="#f85149"))
+                def _err_ui():
+                    if hasattr(self, "progress"):
+                        self.progress.stop()
+                        self.progress.configure(mode="determinate", maximum=100, value=0)
+                    self.silence_summary_var.set(err_msg)
+                    self.status_var.set(err_msg)
+                    if hasattr(self, "lbl_sil_auto_diag"):
+                        self.lbl_sil_auto_diag.configure(text=err_msg, foreground="#f85149")
+                self.after(0, _err_ui)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _split_silences_onto_nle_timeline(self, remove_silences: bool = True):
+    def _split_silences_onto_nle_timeline(self, remove_silences: bool = True, merge_result: bool = True):
         is_ar = self.language_var.get() == "العربية"
         if not self._single_media_file_selected():
             messagebox.showwarning(self.text("app_title"), self.text("choose_single_trim"))
@@ -466,6 +477,8 @@ class StudioInspectorMixin:
         target_path = self.input_path
         msg_wait = "⚡ جاري فحص الصوت وفصل السكتات على التايم لاين..." if is_ar else "⚡ Analyzing audio & splitting silences on timeline..."
         self.status_var.set(msg_wait)
+        if hasattr(self, "progress"):
+            self.progress.configure(mode="determinate", maximum=100, value=0)
         if hasattr(self, "btn_live_cut_silences"):
             self.btn_live_cut_silences.configure(state="disabled")
         if hasattr(self, "btn_live_mark_silences"):
@@ -473,12 +486,21 @@ class StudioInspectorMixin:
 
         def _worker():
             try:
+                last_pct = [-1]
+
+                def _on_prog(pct):
+                    ip = int(pct)
+                    if ip != last_pct[0]:
+                        last_pct[0] = ip
+                        self.after(0, lambda p=ip: hasattr(self, "progress") and self.progress.configure(value=p))
+
                 res = convert.detect_silences(
                     media_path=target_path,
                     noise_db=noise_db,
                     min_silence_sec=min_dur,
                     padding_sec=padding,
                     ffmpeg_exe=str(convert.ffmpeg_executable()),
+                    progress_callback=_on_prog,
                 )
 
                 def _apply_on_ui():
@@ -492,15 +514,21 @@ class StudioInspectorMixin:
                     sil_list = res.get("silences", [])
                     keep_iv = res.get("keep_intervals", [])
                     if not sil_list:
+                        if hasattr(self, "progress"):
+                            self.progress.configure(value=0)
                         info_m = "لم يتم العثور على سكتات بهذا الحد (جرّب رفع حد dB مثلاً إلى -30dB)." if is_ar else "No silences detected at this threshold (try raising dB e.g. to -30dB)."
                         self.status_var.set(info_m)
                         messagebox.showinfo(self.text("app_title"), info_m)
                         return
 
+                    if hasattr(self, "progress"):
+                        self.progress.configure(value=100)
+
                     self.nle_project.apply_silence_cuts_to_timeline(
                         keep_iv,
                         remove_silences=bool(remove_silences),
                         is_ar=is_ar,
+                        merge_result=bool(merge_result),
                     )
                     if hasattr(self, "export_opt_timeline_var"):
                         self.export_opt_timeline_var.set(True)
@@ -514,11 +542,18 @@ class StudioInspectorMixin:
                     self._on_nle_timeline_modified()
 
                     saved_s = float(res.get("saved_duration", 0.0))
-                    succ_m = (
-                        f"✅ تم بنجاح تقسيم التايم لاين إلى {len(keep_iv)} مقطع كلام (تم توفير {saved_s:.1f} ثانية)"
-                        if is_ar
-                        else f"✅ Timeline successfully split into {len(keep_iv)} speech clips (saved {saved_s:.1f}s)"
-                    )
+                    if remove_silences and merge_result:
+                        succ_m = (
+                            f"✅ تم بنجاح حذف السكتات ودمج المقطع في ملف واحد ({len(keep_iv)} أجزاء، تم توفير {saved_s:.1f} ثانية)"
+                            if is_ar
+                            else f"✅ Successfully removed silences & merged into single clip ({len(keep_iv)} parts, saved {saved_s:.1f}s)"
+                        )
+                    else:
+                        succ_m = (
+                            f"✅ تم بنجاح تقسيم التايم لاين إلى {len(keep_iv)} مقطع كلام (تم توفير {saved_s:.1f} ثانية)"
+                            if is_ar
+                            else f"✅ Timeline successfully split into {len(keep_iv)} speech clips (saved {saved_s:.1f}s)"
+                        )
                     self.status_var.set(succ_m)
                     if hasattr(self, "lbl_sil_auto_diag"):
                         self.lbl_sil_auto_diag.configure(text=succ_m, foreground="#56d364")
@@ -527,6 +562,8 @@ class StudioInspectorMixin:
             except Exception as exc:
                 def _fail():
                     self._silence_split_busy = False
+                    if hasattr(self, "progress"):
+                        self.progress.configure(value=0)
                     if hasattr(self, "btn_live_cut_silences"):
                         self.btn_live_cut_silences.configure(state="normal")
                     if hasattr(self, "btn_live_mark_silences"):

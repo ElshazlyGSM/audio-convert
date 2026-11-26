@@ -34,6 +34,9 @@ class PlayheadSyncEngine:
         self.in_gap = False
         self.gap_last_wall_ts = 0.0
         self.active_clip_idx = 0
+        self._seek_guard_until = 0.0
+        self._seek_guard_tl = 0.0
+        self._seek_guard_ms = 0
 
     def prepare_seek(self, tl_sec, src_sec, is_playing, current_vlc_ms=-1,
                      force_seek=False, clip_idx=None) -> Tuple[bool, int]:
@@ -57,6 +60,9 @@ class PlayheadSyncEngine:
         self.vlc_smooth_sec = float(src_sec)
         self.vlc_last_ms = None
         self.vlc_last_set_time_ms = target
+        self._seek_guard_until = time.monotonic() + 4.0 if is_playing else 0.0
+        self._seek_guard_tl = float(tl_sec)
+        self._seek_guard_ms = target
         return need_seek, target
 
     def enter_gap(self, tl_sec, clip_idx):
@@ -68,6 +74,7 @@ class PlayheadSyncEngine:
     def on_pause(self, cur_tl, cur_src):
         self.in_gap = False
         self.seek_pending = False
+        self._seek_guard_until = 0.0
         self.seek_target_tl = cur_tl
         self.seek_target_ms = round(cur_src * 1000)
         self.vlc_smooth_sec = cur_src
@@ -133,6 +140,11 @@ class PlayheadSyncEngine:
             tl = self.seek_target_tl if self.seek_pending else current_playhead_tl
             src = self.seek_target_ms / 1000 if self.seek_pending else (self.vlc_smooth_sec or source)
             return SyncTickResult("SEEK_WAIT", tl, src, self.active_clip_idx)
+        if (self.seek_pending or time.monotonic() < self._seek_guard_until) and current_vlc_ms >= 0:
+            guard_ms = self.seek_target_ms if self.seek_pending else self._seek_guard_ms
+            guard_tl = self.seek_target_tl if self.seek_pending else self._seek_guard_tl
+            if current_vlc_ms < guard_ms - 60 and (time.monotonic() - self.seek_start_ts) < 4.0:
+                return SyncTickResult("SEEK_WAIT", guard_tl, guard_ms / 1000, self.active_clip_idx)
         self.seek_pending = False
         self.vlc_smooth_sec = source
         self.vlc_last_ms = current_vlc_ms

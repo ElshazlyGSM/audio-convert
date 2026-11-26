@@ -108,7 +108,33 @@ class MasterExportMixin:
         self._refresh_master_export_summary()
         self._update_export_name_preview()
 
+    def _get_clip_custom_name(self, clip) -> str:
+        """Return sanitized user-assigned custom name for a clip, or '' if auto-generated."""
+        if not isinstance(clip, dict):
+            return ""
+        raw_nm = str(clip.get("name", "")).strip()
+        if not raw_nm:
+            return ""
+        if not clip.get("custom_name"):
+            stem = self.input_path.stem if getattr(self, "input_path", None) else ""
+            stem_prefix = stem[:28] if stem else ""
+            check_nm = raw_nm[:-7].strip() if raw_nm.endswith(" (Copy)") else raw_nm
+            if not check_nm:
+                return ""
+            if stem and (check_nm == stem or check_nm == stem_prefix):
+                return ""
+            if stem_prefix and re.match(rf"^{re.escape(stem_prefix)}\s*#\d+$", check_nm):
+                return ""
+            if stem and re.match(rf"^{re.escape(stem)}\s*#\d+$", check_nm):
+                return ""
+            if re.match(r"^Clip(\s*#?\d+)?$", check_nm):
+                return ""
+            if check_nm.startswith("🔗 مقطع مدمج") or check_nm.startswith("🔇"):
+                return ""
+        return re.sub(r'[\\/*?:"<>|]', '_', raw_nm).strip()
+
     def _reset_export_custom_name(self):
+        self._auto_prefilled_clip_export_name = None
         if hasattr(self, "export_custom_name_var"):
             self.export_custom_name_var.set("")
         if hasattr(self, "entry_export_custom_name") and hasattr(self.entry_export_custom_name, "delete"):
@@ -138,7 +164,23 @@ class MasterExportMixin:
 
         if scope == "separate":
             base = c_name if c_name else stem
-            preview = f"معاينة: {base}_مقطع_01{ext} ، {base}_مقطع_02{ext} ..." if is_ar else f"Preview: {base}_clip01{ext}, {base}_clip02{ext} ..."
+            clips_list = getattr(self.nle_project, "clips", []) if hasattr(self, "nle_project") else []
+            if clips_list:
+                sample_names = []
+                for idx, cl in enumerate(clips_list[:2]):
+                    cl_custom = self._get_clip_custom_name(cl)
+                    if cl_custom:
+                        sample_names.append(f"{cl_custom}{ext}")
+                    elif cl.get("sub_clips"):
+                        sample_names.append(f"{base}_{idx+1:02d}_merged{ext}" if c_name else f"{stem}_clip{idx+1:02d}_merged{ext}")
+                    else:
+                        sample_names.append(f"{base}_مقطع_{idx+1:02d}{ext}" if is_ar else f"{base}_clip{idx+1:02d}{ext}")
+                sep = " ، " if is_ar else ", "
+                tail = " ..." if len(clips_list) > 2 else ""
+                prefix = "معاينة: " if is_ar else "Preview: "
+                preview = prefix + sep.join(sample_names) + tail
+            else:
+                preview = f"معاينة: {base}_مقطع_01{ext} ، {base}_مقطع_02{ext} ..." if is_ar else f"Preview: {base}_clip01{ext}, {base}_clip02{ext} ..."
         elif scope == "selected":
             sel_idx = 1
             clip_title = ""
@@ -146,15 +188,11 @@ class MasterExportMixin:
             if isinstance(sel_ref, tuple) and sel_ref[0] in ("clip", "V1_clip", "A1_clip"):
                 sel_idx = sel_ref[1] + 1
                 if hasattr(self, "nle_project") and 0 <= sel_ref[1] < len(self.nle_project.clips):
-                    raw_nm = str(self.nle_project.clips[sel_ref[1]].get("name", "")).strip()
-                    if raw_nm and raw_nm != stem[:28] and not raw_nm.startswith("Clip "):
-                        clip_title = raw_nm
+                    clip_title = self._get_clip_custom_name(self.nle_project.clips[sel_ref[1]])
             elif hasattr(self, "davinci_timeline") and self.davinci_timeline.selected_ref and self.davinci_timeline.selected_ref[0] in ("clip", "V1_clip", "A1_clip"):
                 sel_idx = self.davinci_timeline.selected_ref[1] + 1
                 if hasattr(self, "nle_project") and 0 <= self.davinci_timeline.selected_ref[1] < len(self.nle_project.clips):
-                    raw_nm = str(self.nle_project.clips[self.davinci_timeline.selected_ref[1]].get("name", "")).strip()
-                    if raw_nm and raw_nm != stem[:28] and not raw_nm.startswith("Clip "):
-                        clip_title = raw_nm
+                    clip_title = self._get_clip_custom_name(self.nle_project.clips[self.davinci_timeline.selected_ref[1]])
 
             effective_name = c_name or clip_title
             if effective_name:
@@ -162,8 +200,12 @@ class MasterExportMixin:
             else:
                 preview = f"معاينة: {stem}_clip{sel_idx}_styled{ext}" if is_ar else f"Preview: {stem}_clip{sel_idx}_styled{ext}"
         else:
-            if c_name:
-                preview = f"معاينة: {c_name}{ext}" if is_ar else f"Preview: {c_name}{ext}"
+            single_clip_name = ""
+            if not c_name and hasattr(self, "nle_project") and len(self.nle_project.clips) == 1:
+                single_clip_name = self._get_clip_custom_name(self.nle_project.clips[0])
+            effective_name = c_name or single_clip_name
+            if effective_name:
+                preview = f"معاينة: {effective_name}{ext}" if is_ar else f"Preview: {effective_name}{ext}"
             else:
                 preview = f"معاينة: {stem}_styled{ext}" if is_ar else f"Preview: {stem}_styled{ext}"
         self.lbl_export_name_preview.configure(text=preview)
@@ -195,21 +237,22 @@ class MasterExportMixin:
         self.trim_start_var.set(self._format_time(float(c.get("src_start", 0.0))))
         self.trim_end_var.set(self._format_time(float(c.get("src_end", 0.0))))
 
-        # Auto-prefill custom name from clip title if custom title exists and entry is currently empty
-        clip_custom_title = str(c.get("name", "")).strip()
-        stem_prefix = self.input_path.stem[:28] if getattr(self, "input_path", None) else ""
-        if clip_custom_title and clip_custom_title != stem_prefix and not clip_custom_title.startswith("Clip "):
-            current_entry_val = ""
-            if hasattr(self, "entry_export_custom_name") and hasattr(self.entry_export_custom_name, "get"):
-                current_entry_val = self.entry_export_custom_name.get().strip()
-            if not current_entry_val and hasattr(self, "export_custom_name_var"):
-                current_entry_val = self.export_custom_name_var.get().strip()
-            if not current_entry_val:
-                if hasattr(self, "entry_export_custom_name") and hasattr(self.entry_export_custom_name, "insert"):
-                    self.entry_export_custom_name.delete("1.0", "end")
+        # Auto-prefill custom name from clip title if custom title exists and entry is empty or previously auto-prefilled
+        clip_custom_title = self._get_clip_custom_name(c)
+        current_entry_val = ""
+        if hasattr(self, "entry_export_custom_name") and hasattr(self.entry_export_custom_name, "get"):
+            current_entry_val = self.entry_export_custom_name.get().strip()
+        if not current_entry_val and hasattr(self, "export_custom_name_var"):
+            current_entry_val = self.export_custom_name_var.get().strip()
+        last_auto = getattr(self, "_auto_prefilled_clip_export_name", None)
+        if not current_entry_val or (last_auto and current_entry_val == last_auto):
+            if hasattr(self, "entry_export_custom_name") and hasattr(self.entry_export_custom_name, "insert"):
+                self.entry_export_custom_name.delete("1.0", "end")
+                if clip_custom_title:
                     self.entry_export_custom_name.insert("1.0", clip_custom_title)
-                if hasattr(self, "export_custom_name_var"):
-                    self.export_custom_name_var.set(clip_custom_title)
+            if hasattr(self, "export_custom_name_var"):
+                self.export_custom_name_var.set(clip_custom_title)
+            self._auto_prefilled_clip_export_name = clip_custom_title or None
 
         self._refresh_master_export_summary()
         self._update_export_name_preview()
@@ -226,6 +269,15 @@ class MasterExportMixin:
             is_ar = self.language_var.get() == "العربية"
             messagebox.showwarning(self.text("app_title"), "لا توجد مقاطع على التايم لاين لتصديرها." if is_ar else "No clips on timeline to export.")
             return
+        last_auto = getattr(self, "_auto_prefilled_clip_export_name", None)
+        if last_auto:
+            cur_val = ""
+            if hasattr(self, "entry_export_custom_name") and hasattr(self.entry_export_custom_name, "get"):
+                cur_val = self.entry_export_custom_name.get().strip()
+            if not cur_val and hasattr(self, "export_custom_name_var"):
+                cur_val = self.export_custom_name_var.get().strip()
+            if cur_val == last_auto:
+                self._reset_export_custom_name()
         if hasattr(self, "export_scope_var"):
             self.export_scope_var.set("separate")
         self._refresh_master_export_summary()
@@ -946,11 +998,11 @@ class MasterExportMixin:
         if not custom_export_name and hasattr(self, "export_custom_name_var"):
             custom_export_name = self.export_custom_name_var.get().strip()
 
-        if not custom_export_name and is_clip_only and selected_clip:
-            c_nm = str(selected_clip.get("name", "")).strip()
-            stem_prefix = self.input_path.stem[:28] if self.input_path else ""
-            if c_nm and c_nm != stem_prefix and not c_nm.startswith("Clip "):
-                custom_export_name = c_nm
+        if not custom_export_name:
+            if is_clip_only and selected_clip:
+                custom_export_name = self._get_clip_custom_name(selected_clip)
+            elif (not is_batch_separate) and has_nle and len(self.nle_project.clips) == 1:
+                custom_export_name = self._get_clip_custom_name(self.nle_project.clips[0])
 
         custom_export_name = re.sub(r'[\\/*?:"<>|]', '_', custom_export_name).strip()
         render_tl_base = float(selected_clip.get("tl_start", 0.0)) if (is_clip_only and selected_clip) else float(start_seconds or 0.0)
@@ -1106,8 +1158,7 @@ class MasterExportMixin:
                         self.messages.put("\n__CANCELED__")
                         return
 
-                    c_title = str(c_clip.get("name", "")).strip()
-                    c_title_clean = re.sub(r'[\\/*?:"<>|]', '_', c_title).strip()
+                    c_title_clean = self._get_clip_custom_name(c_clip)
                     custom_base = str(custom_export_name or "").strip()
                     if not custom_base and hasattr(self, "export_custom_name_var"):
                         custom_base = self.export_custom_name_var.get().strip()
@@ -1127,7 +1178,9 @@ class MasterExportMixin:
                         c_s0 = float(sub_clips_copy[0]["src_start"])
                         c_s1 = float(sub_clips_copy[-1]["src_end"])
                         pass_nle_clips = sub_clips_copy
-                        if custom_base:
+                        if c_title_clean:
+                            c_name = f"{c_title_clean}{target_ext}"
+                        elif custom_base:
                             c_name = f"{custom_base}_{c_i+1:02d}_merged_{len(sub_clips_copy)}parts{target_ext}"
                         else:
                             c_name = f"{stem}_clip{c_i+1:02d}_merged_{len(sub_clips_copy)}parts{target_ext}"
@@ -1143,13 +1196,10 @@ class MasterExportMixin:
                         sel_copy["tl_end"] = c_dur
                         pass_nle_clips = [sel_copy]
 
-                        if custom_base:
-                            if c_title_clean and c_title_clean != stem[:28] and not c_title_clean.startswith("Clip "):
-                                c_name = f"{custom_base}_{c_i+1:02d}_{c_title_clean}{target_ext}"
-                            else:
-                                c_name = f"{custom_base}_مقطع_{c_i+1:02d}{target_ext}" if is_ar else f"{custom_base}_clip_{c_i+1:02d}{target_ext}"
-                        elif c_title_clean and c_title_clean != stem[:28] and not c_title_clean.startswith("Clip "):
-                            c_name = f"{stem}_{c_i+1:02d}_{c_title_clean}{target_ext}"
+                        if c_title_clean:
+                            c_name = f"{c_title_clean}{target_ext}"
+                        elif custom_base:
+                            c_name = f"{custom_base}_مقطع_{c_i+1:02d}{target_ext}" if is_ar else f"{custom_base}_clip_{c_i+1:02d}{target_ext}"
                         else:
                             c_name = f"{stem}_clip{c_i+1:02d}_{convert.format_time_label(c_s0)}_to_{convert.format_time_label(c_s1)}{target_ext}"
 

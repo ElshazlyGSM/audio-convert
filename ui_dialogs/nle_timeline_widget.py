@@ -136,7 +136,7 @@ class DaVinciTimelinePanel(ttk.Frame):
         on_select: Callable[[Optional[Tuple[str, int]]], None],
         on_modified: Callable[[], None],
         on_add_element: Callable[[str, Optional[float]], None],
-        on_split_silences: Optional[Callable[[bool], None]] = None,
+        on_split_silences: Optional[Callable[..., None]] = None,
         on_export_clip: Optional[Callable[[int], None]] = None,
         on_export_all_clips: Optional[Callable[[], None]] = None,
     ):
@@ -211,8 +211,18 @@ class DaVinciTimelinePanel(ttk.Frame):
         self.v_scroll_px: float = 0.0
         self.v_scroll: Optional[ttk.Scrollbar] = None
         self._expanded_saved_h: Optional[int] = None
+        self._bar_separators: List[tk.Frame] = []
+
+        self.is_dark: bool = True
+        try:
+            top = parent.winfo_toplevel()
+            if hasattr(top, "theme_var"):
+                self.is_dark = (top.theme_var.get() == "dark")
+        except Exception:
+            pass
 
         self._build_ui()
+        self.apply_theme(self.is_dark)
 
     def _is_ar(self) -> bool:
         try:
@@ -261,6 +271,7 @@ class DaVinciTimelinePanel(ttk.Frame):
         # ---------------- Row 0: DaVinci Resolve Edit Toolbar ----------------
         bar = tk.Frame(self, bg="#161920", padx=5, pady=3, highlightthickness=1, highlightbackground="#2b313d")
         bar.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.bar = bar
 
         self.btn_tool_select = tk.Button(
             bar,
@@ -312,7 +323,9 @@ class DaVinciTimelinePanel(ttk.Frame):
         self.btn_magnet.pack(side="left", padx=(0, 4))
         self._update_magnet_button()
 
-        tk.Frame(bar, bg="#30363d", width=1, height=18).pack(side="left", padx=3)
+        s1 = tk.Frame(bar, bg="#30363d", width=1, height=18)
+        s1.pack(side="left", padx=3)
+        self._bar_separators.append(s1)
 
         self.btn_split_now = self._mk_bar_btn(bar, self.split_at_playhead, fg="#ffd700")
         self.btn_delete_sel = self._mk_bar_btn(bar, self.delete_selected, fg="#ff7b72")
@@ -321,11 +334,14 @@ class DaVinciTimelinePanel(ttk.Frame):
         self.btn_paste = self._mk_bar_btn(bar, self.paste_at_playhead, bg="#1b382b", fg="#7ee787")
         self.btn_close_gaps = self._mk_bar_btn(bar, self.close_all_gaps_action, bg="#1d2f42", fg="#79c0ff")
         self.btn_split_silence = self._mk_bar_btn(bar, self._show_silence_split_menu, bg="#1d3829", fg="#56d364")
+        self.btn_merge_all = self._mk_bar_btn(bar, self._merge_all_clips_action, bg="#2a243a", fg="#d2a8ff")
         self.btn_undo = self._mk_bar_btn(bar, self.do_undo, bg="#1a2736", fg="#79c0ff")
         self.btn_redo = self._mk_bar_btn(bar, self.do_redo, bg="#1a2736", fg="#79c0ff")
         self.btn_shortcuts = self._mk_bar_btn(bar, self.open_shortcuts_guide, bg="#212638", fg="#a5d6ff")
 
-        tk.Frame(bar, bg="#30363d", width=1, height=18).pack(side="left", padx=3)
+        s1 = tk.Frame(bar, bg="#30363d", width=1, height=18)
+        s1.pack(side="left", padx=3)
+        self._bar_separators.append(s1)
 
         # Dynamic Tracks & Vertical Scale
         self.btn_add_track = self._mk_bar_btn(bar, self._show_add_track_menu, bg="#1d3042", fg="#79c0ff")
@@ -353,7 +369,9 @@ class DaVinciTimelinePanel(ttk.Frame):
         )
         self.chk_ripple.pack(side="left", padx=(3, 4))
 
-        tk.Frame(bar, bg="#30363d", width=1, height=18).pack(side="left", padx=3)
+        s1 = tk.Frame(bar, bg="#30363d", width=1, height=18)
+        s1.pack(side="left", padx=3)
+        self._bar_separators.append(s1)
 
         # Quick Insert Buttons at Playhead
         self.btn_add_txt = self._mk_bar_btn(bar, lambda: self.on_add_element("text", self.playhead_sec), bg="#3b3222", fg="#f8e3a1")
@@ -410,6 +428,7 @@ class DaVinciTimelinePanel(ttk.Frame):
         add_tooltip(self.btn_paste, "لصق عند موضع المؤشر (Ctrl+V)", "Paste at Playhead (Ctrl+V)")
         add_tooltip(self.btn_close_gaps, "ضم وإغلاق جميع الفراغات بين المقاطع", "Close All Timeline Gaps")
         add_tooltip(self.btn_split_silence, "كشف وتقسيم السكتات في الصوت تلقائياً", "Auto Silence Detection & Split")
+        add_tooltip(self.btn_merge_all, "دمج ولحام جميع المقاطع على التايم لاين في ملف واحد", "Merge all clips on timeline into one")
         add_tooltip(self.btn_undo, "تراجع عن آخر خطوة (Ctrl+Z)", "Undo (Ctrl+Z)")
         add_tooltip(self.btn_redo, "إعادة الخطوة السابقة (Ctrl+Y أو Ctrl+Shift+Z)", "Redo (Ctrl+Y)")
         add_tooltip(self.btn_shortcuts, "دليل اختصارات الكيبورد والتحكم", "Keyboard Shortcuts Guide")
@@ -560,21 +579,22 @@ class DaVinciTimelinePanel(ttk.Frame):
             return
         ar = self._is_ar()
         is_linked = getattr(self, "linked_selection", True)
+        is_dark = getattr(self, "is_dark", True)
         if is_linked:
             self.btn_link_toggle.configure(
                 text="🔗 " + ("مرتبط" if ar else "Linked"),
-                bg="#1f3b2d",
-                fg="#7ee787",
-                activebackground="#294e3c",
-                activeforeground="#ffffff",
+                bg="#1f3b2d" if is_dark else "#dafbe1",
+                fg="#7ee787" if is_dark else "#1a7f37",
+                activebackground="#294e3c" if is_dark else "#aceebb",
+                activeforeground="#ffffff" if is_dark else "#000000",
             )
         else:
             self.btn_link_toggle.configure(
                 text="⛓️ " + ("مفصول" if ar else "Unlinked"),
-                bg="#482222",
-                fg="#ff7b72",
-                activebackground="#602d2d",
-                activeforeground="#ffffff",
+                bg="#482222" if is_dark else "#ffeef0",
+                fg="#ff7b72" if is_dark else "#cf222e",
+                activebackground="#602d2d" if is_dark else "#ffccd3",
+                activeforeground="#ffffff" if is_dark else "#000000",
             )
 
     def toggle_snapping(self):
@@ -592,21 +612,22 @@ class DaVinciTimelinePanel(ttk.Frame):
             return
         ar = self._is_ar()
         is_snap = getattr(self, "snap_enabled", True)
+        is_dark = getattr(self, "is_dark", True)
         if is_snap:
             self.btn_magnet.configure(
                 text="🧲 " + ("مغناطيس" if ar else "Snap [N]"),
-                bg="#1a3455",
-                fg="#58a6ff",
-                activebackground="#264c7c",
-                activeforeground="#ffffff",
+                bg="#1a3455" if is_dark else "#ddf4ff",
+                fg="#58a6ff" if is_dark else "#0969da",
+                activebackground="#264c7c" if is_dark else "#b6e3ff",
+                activeforeground="#ffffff" if is_dark else "#000000",
             )
         else:
             self.btn_magnet.configure(
                 text="🧲 " + ("معطل" if ar else "Snap Off"),
-                bg="#2d2d35",
-                fg="#8b949e",
-                activebackground="#3e3e48",
-                activeforeground="#c9d1d9",
+                bg="#2d2d35" if is_dark else "#f0f3f6",
+                fg="#8b949e" if is_dark else "#57606a",
+                activebackground="#3e3e48" if is_dark else "#eaeef2",
+                activeforeground="#c9d1d9" if is_dark else "#000000",
             )
 
     def apply_language(self):
@@ -624,6 +645,8 @@ class DaVinciTimelinePanel(ttk.Frame):
             self.btn_paste.configure(text="📌 لصق" if ar else "📌 Paste")
         self.btn_close_gaps.configure(text="🧲 ضم الفجوات" if ar else "🧲 Close Gaps")
         self.btn_split_silence.configure(text="⚡ فصل السكتات" if ar else "⚡ Split Silences")
+        if hasattr(self, "btn_merge_all"):
+            self.btn_merge_all.configure(text="⚡ دمج الكل" if ar else "⚡ Merge All")
         self.btn_undo.configure(text="↶ تراجع" if ar else "↶ Undo")
         self.btn_redo.configure(text="↷ إعادة" if ar else "↷ Redo")
         if hasattr(self, "btn_shortcuts"):
@@ -731,12 +754,13 @@ class DaVinciTimelinePanel(ttk.Frame):
 
     def _create_dark_menu(self, master=None) -> tk.Menu:
         m = master or self
+        is_dark = getattr(self, "is_dark", True)
         return tk.Menu(
             m,
             tearoff=0,
-            bg="#161920",
-            fg="#e6edf3",
-            activebackground="#1f6feb",
+            bg="#161920" if is_dark else "#ffffff",
+            fg="#e6edf3" if is_dark else "#1f2328",
+            activebackground="#1f6feb" if is_dark else "#0969da",
             activeforeground="#ffffff",
             activeborderwidth=0,
             relief="flat",
@@ -999,15 +1023,129 @@ class DaVinciTimelinePanel(ttk.Frame):
         self.redraw()
 
     def _refresh_tool_buttons(self):
+        is_dark = getattr(self, "is_dark", True)
+        inactive_bg = "#232834" if is_dark else "#ffffff"
+        inactive_fg = "#c9d1d9" if is_dark else "#24292f"
         if self.tool_mode == "select":
-            self.btn_tool_select.configure(bg="#1f6feb", fg="#ffffff")
-            self.btn_tool_blade.configure(bg="#232834", fg="#c9d1d9")
+            self.btn_tool_select.configure(bg="#1f6feb" if is_dark else "#0969da", fg="#ffffff")
+            self.btn_tool_blade.configure(bg=inactive_bg, fg=inactive_fg)
         elif self.tool_mode == "blade":
-            self.btn_tool_select.configure(bg="#232834", fg="#c9d1d9")
-            self.btn_tool_blade.configure(bg="#da3633", fg="#ffffff")
+            self.btn_tool_select.configure(bg=inactive_bg, fg=inactive_fg)
+            self.btn_tool_blade.configure(bg="#da3633" if is_dark else "#cf222e", fg="#ffffff")
         else:
-            self.btn_tool_select.configure(bg="#232834", fg="#c9d1d9")
-            self.btn_tool_blade.configure(bg="#232834", fg="#c9d1d9")
+            self.btn_tool_select.configure(bg=inactive_bg, fg=inactive_fg)
+            self.btn_tool_blade.configure(bg=inactive_bg, fg=inactive_fg)
+
+    def apply_theme(self, is_dark: bool):
+        self.is_dark = bool(is_dark)
+        bar_bg = "#161920" if is_dark else "#e8ecf2"
+        bar_border = "#2b313d" if is_dark else "#d0d7de"
+        canvas_bg = "#11141a" if is_dark else "#f6f8fa"
+        lbl_fg = "#8b949e" if is_dark else "#57606a"
+        sep_bg = "#30363d" if is_dark else "#d0d7de"
+
+        if hasattr(self, "bar") and self.bar.winfo_exists():
+            self.bar.configure(bg=bar_bg, highlightbackground=bar_border)
+        if hasattr(self, "canvas") and self.canvas.winfo_exists():
+            self.canvas.configure(bg=canvas_bg, highlightbackground=bar_border)
+
+        for sep in getattr(self, "_bar_separators", []):
+            if sep.winfo_exists():
+                try:
+                    sep.configure(bg=sep_bg)
+                except Exception:
+                    pass
+
+        for lbl in (getattr(self, "lbl_track_h", None), getattr(self, "lbl_hud_toast", None), getattr(self, "lbl_zoom", None)):
+            if lbl and lbl.winfo_exists():
+                try:
+                    lbl.configure(bg=bar_bg, fg=lbl_fg)
+                except Exception:
+                    pass
+
+        if hasattr(self, "chk_ripple") and self.chk_ripple.winfo_exists():
+            self.chk_ripple.configure(
+                bg=bar_bg,
+                fg="#c9d1d9" if is_dark else "#24292f",
+                selectcolor="#1f6feb" if is_dark else "#0969da",
+                activebackground=bar_bg,
+                activeforeground="#ffffff" if is_dark else "#000000",
+            )
+
+        if is_dark:
+            btn_styles = {
+                "btn_split_now": ("#232834", "#ffd700"),
+                "btn_delete_sel": ("#232834", "#ff7b72"),
+                "btn_dup_sel": ("#232834", "#c9d1d9"),
+                "btn_copy": ("#1a2d3b", "#79c0ff"),
+                "btn_paste": ("#1b382b", "#7ee787"),
+                "btn_close_gaps": ("#1d2f42", "#79c0ff"),
+                "btn_split_silence": ("#1d3829", "#56d364"),
+                "btn_merge_all": ("#2a243a", "#d2a8ff"),
+                "btn_undo": ("#1a2736", "#79c0ff"),
+                "btn_redo": ("#1a2736", "#79c0ff"),
+                "btn_shortcuts": ("#212638", "#a5d6ff"),
+                "btn_add_track": ("#1d3042", "#79c0ff"),
+                "btn_compact_tracks": ("#232834", "#c9d1d9"),
+                "btn_preset_2tracks": ("#202a3a", "#79c0ff"),
+                "btn_th_minus": ("#232834", "#e6edf3"),
+                "btn_th_plus": ("#232834", "#e6edf3"),
+                "btn_add_txt": ("#3b3222", "#f8e3a1"),
+                "btn_add_ico": ("#2d224c", "#d2a8ff"),
+                "btn_add_img": ("#22354c", "#79c0ff"),
+                "btn_add_lgo": ("#1d3b3a", "#56d364"),
+                "btn_add_aud": ("#134e5e", "#7ee787"),
+                "btn_add_tpl": ("#2e2640", "#f0883e"),
+                "btn_zoom_fit": ("#232834", "#c9d1d9"),
+                "btn_zoom_cut": ("#2a223d", "#d2a8ff"),
+                "btn_zoom_in": ("#232834", "#e6edf3"),
+                "btn_zoom_out": ("#232834", "#e6edf3"),
+            }
+        else:
+            btn_styles = {
+                "btn_split_now": ("#fff8e1", "#b08800"),
+                "btn_delete_sel": ("#ffeef0", "#cf222e"),
+                "btn_dup_sel": ("#ffffff", "#24292f"),
+                "btn_copy": ("#ddf4ff", "#0969da"),
+                "btn_paste": ("#dafbe1", "#1a7f37"),
+                "btn_close_gaps": ("#ddf4ff", "#0969da"),
+                "btn_split_silence": ("#dafbe1", "#1a7f37"),
+                "btn_merge_all": ("#f1e0ff", "#6e40c9"),
+                "btn_undo": ("#f6f8fa", "#0969da"),
+                "btn_redo": ("#f6f8fa", "#0969da"),
+                "btn_shortcuts": ("#f0f3f6", "#24292f"),
+                "btn_add_track": ("#ddf4ff", "#0969da"),
+                "btn_compact_tracks": ("#ffffff", "#24292f"),
+                "btn_preset_2tracks": ("#ddf4ff", "#0969da"),
+                "btn_th_minus": ("#ffffff", "#24292f"),
+                "btn_th_plus": ("#ffffff", "#24292f"),
+                "btn_add_txt": ("#fff8e1", "#9a6700"),
+                "btn_add_ico": ("#fbefff", "#8250df"),
+                "btn_add_img": ("#ddf4ff", "#0969da"),
+                "btn_add_lgo": ("#dafbe1", "#1a7f37"),
+                "btn_add_aud": ("#dafbe1", "#116329"),
+                "btn_add_tpl": ("#fff1e5", "#bc4c00"),
+                "btn_zoom_fit": ("#ffffff", "#24292f"),
+                "btn_zoom_cut": ("#fbefff", "#8250df"),
+                "btn_zoom_in": ("#ffffff", "#24292f"),
+                "btn_zoom_out": ("#ffffff", "#24292f"),
+            }
+
+        act_bg = "#343c4d" if is_dark else "#eaeef2"
+        act_fg = "#ffffff" if is_dark else "#000000"
+        for name, (bg, fg) in btn_styles.items():
+            btn = getattr(self, name, None)
+            if btn and btn.winfo_exists():
+                try:
+                    btn.configure(bg=bg, fg=fg, activebackground=act_bg, activeforeground=act_fg)
+                except Exception:
+                    pass
+
+        self._refresh_tool_buttons()
+        self._update_link_button()
+        self._update_magnet_button()
+        if hasattr(self, "redraw") and self.winfo_ismapped():
+            self.redraw()
 
     def _on_ripple_toggle(self):
         self.nle.ripple_mode = bool(self.ripple_var.get())
@@ -1017,18 +1155,30 @@ class DaVinciTimelinePanel(ttk.Frame):
             self.on_modified()
             self.redraw()
 
+    def _call_split_silences(self, remove_silences: bool, merge_result: bool = True):
+        if not self.on_split_silences:
+            return
+        try:
+            self.on_split_silences(remove_silences, merge_result)
+        except TypeError:
+            self.on_split_silences(remove_silences)
+
     def _show_silence_split_menu(self):
         if not self.on_split_silences:
             return
         ar = self._is_ar()
         menu = self._create_dark_menu()
         menu.add_command(
-            label="⚡ " + ("حذف السكتات تلقائياً" if ar else "Auto-Remove Silences"),
-            command=lambda: self.on_split_silences(True),
+            label="⚡ " + ("حذف السكتات ودمج المقطع (ملف واحد)" if ar else "Auto-Remove Silences & Merge"),
+            command=lambda: self._call_split_silences(True, True),
         )
         menu.add_command(
-            label="🔇 " + ("تقسيم السكتات للمراجعة" if ar else "Split Silences for Review"),
-            command=lambda: self.on_split_silences(False),
+            label="✂️ " + ("حذف السكتات وتركها كمقاطع منفصلة" if ar else "Remove Silences (Separate Clips)"),
+            command=lambda: self._call_split_silences(True, False),
+        )
+        menu.add_command(
+            label="🔇 " + ("تقسيم السكتات وكتمها للمراجعة" if ar else "Split Silences for Review"),
+            command=lambda: self._call_split_silences(False, False),
         )
         try:
             bx = self.btn_split_silence.winfo_rootx()
@@ -1144,21 +1294,28 @@ class DaVinciTimelinePanel(ttk.Frame):
         # Guarantee up to ~300 pixels per second even on 1-2 hour videos!
         return max(100.0, min(5000.0, (tot_dur * 300.0) / vw))
 
+    MIN_ZOOM = 0.25
+
     def _slider_to_zoom(self, s_val: float) -> float:
         s = max(0.0, min(100.0, float(s_val)))
-        if s <= 0.2:
-            return 1.0
-        return max(1.0, self._max_zoom() ** (s / 100.0))
+        if s <= 15.0:
+            return self.MIN_ZOOM * ((1.0 / self.MIN_ZOOM) ** (s / 15.0))
+        return max(1.0, self._max_zoom() ** ((s - 15.0) / 85.0))
 
     def _zoom_to_slider(self, z_val: float) -> float:
-        if z_val <= 1.02:
-            return 0.0
         mz = self._max_zoom()
-        return max(0.0, min(100.0, 100.0 * math.log(min(mz, z_val)) / max(1e-6, math.log(mz))))
+        z = max(self.MIN_ZOOM, min(mz, float(z_val)))
+        if z < 1.0:
+            return max(0.0, 15.0 * math.log(z / self.MIN_ZOOM) / math.log(1.0 / self.MIN_ZOOM))
+        if abs(z - 1.0) <= 0.02:
+            return 15.0
+        return max(15.0, min(100.0, 15.0 + 85.0 * math.log(z) / max(1e-6, math.log(mz))))
 
     def _sync_zoom_ui_indicator(self):
         if hasattr(self, "lbl_zoom"):
-            if self.zoom_factor < 10.0:
+            if self.zoom_factor < 1.0:
+                z_txt = f"🔍{self.zoom_factor:.2f}x"
+            elif self.zoom_factor < 10.0:
                 z_txt = f"🔍{self.zoom_factor:.1f}x"
             else:
                 z_txt = f"🔍{int(round(self.zoom_factor))}x"
@@ -1173,7 +1330,7 @@ class DaVinciTimelinePanel(ttk.Frame):
     def _viewport_metrics(self) -> Tuple[float, float]:
         cw = max(240, self.canvas.winfo_width())
         vw = max(100.0, float(cw - self.HEADER_W - 12))
-        tot_px = max(vw, vw * float(self.zoom_factor))
+        tot_px = max(40.0, vw * float(self.zoom_factor))
         max_scroll = max(0.0, tot_px - vw)
         if self.scroll_px > max_scroll:
             self.scroll_px = max_scroll
@@ -1201,12 +1358,12 @@ class DaVinciTimelinePanel(ttk.Frame):
             self._syncing_zoom_slider = False
         if hasattr(self, "lbl_zoom"):
             self.lbl_zoom.configure(
-                text=f"🔍{self.zoom_factor:.1f}x" if self.zoom_factor < 10.0 else f"🔍{int(round(self.zoom_factor))}x"
+                text=f"🔍{self.zoom_factor:.2f}x" if self.zoom_factor < 1.0 else (f"🔍{self.zoom_factor:.1f}x" if self.zoom_factor < 10.0 else f"🔍{int(round(self.zoom_factor))}x")
             )
 
     def step_zoom(self, factor: float):
         mz = self._max_zoom()
-        new_z = max(1.0, min(mz, self.zoom_factor * factor))
+        new_z = max(self.MIN_ZOOM, min(mz, self.zoom_factor * factor))
         self._apply_zoom_around(new_z, anchor_sec=self.playhead_sec, center_in_view=True)
         self._sync_zoom_ui_indicator()
 
@@ -1245,8 +1402,8 @@ class DaVinciTimelinePanel(ttk.Frame):
         else:
             target_screen_x = cur_screen_x
 
-        self.zoom_factor = max(1.0, min(self._max_zoom(), new_z))
-        new_tot_px = max(vw, vw * self.zoom_factor)
+        self.zoom_factor = max(self.MIN_ZOOM, min(self._max_zoom(), new_z))
+        new_tot_px = max(40.0, vw * self.zoom_factor)
         desired_scroll = (anchor_sec / tot_dur) * new_tot_px - (target_screen_x - self.HEADER_W)
         max_sc = max(0.0, new_tot_px - vw)
         self.scroll_px = max(0.0, min(max_sc, desired_scroll))
@@ -1315,7 +1472,7 @@ class DaVinciTimelinePanel(ttk.Frame):
 
     def _on_zoom_mousewheel(self, event):
         factor = 1.25 if event.delta > 0 else (1.0 / 1.25)
-        new_z = max(1.0, min(self._max_zoom(), self.zoom_factor * factor))
+        new_z = max(self.MIN_ZOOM, min(self._max_zoom(), self.zoom_factor * factor))
         # Always focus on current playhead position ("المكان اللي أنا فيه") so it stays centered right in front of the user
         self._apply_zoom_around(new_z, anchor_sec=self.playhead_sec, center_in_view=True)
         self._sync_zoom_ui_indicator()
@@ -1656,6 +1813,7 @@ class DaVinciTimelinePanel(ttk.Frame):
             c_data["id"] = self.nle.next_id("clip") if hasattr(self.nle, "next_id") else f"c_{len(self.nle.clips) + 1}"
             b_name = c_data.get("name", "Clip").split(" #")[0].replace(" (Copy)", "")
             c_data["name"] = f"{b_name} (Copy)"
+            c_data.pop("custom_name", None)
             rel_s = it["start"] - self._clipboard_base_start
             want_s = max(0.0, round(dest_time + rel_s, 3))
             dur = max(0.08, float(it["end"] - it["start"]))
@@ -2170,30 +2328,43 @@ class DaVinciTimelinePanel(ttk.Frame):
                 self.v_scroll.set(0.0, 1.0)
 
         # Update undo/redo & gaps visual state
+        is_dark = getattr(self, "is_dark", True)
         can_u = self.can_undo_fn() if (hasattr(self, "can_undo_fn") and callable(self.can_undo_fn)) else self.nle.can_undo()
         can_r = self.can_redo_fn() if (hasattr(self, "can_redo_fn") and callable(self.can_redo_fn)) else self.nle.can_redo()
-        self.btn_undo.configure(fg="#79c0ff" if can_u else "#555d69", bg="#1a2736" if can_u else "#161920")
-        self.btn_redo.configure(fg="#79c0ff" if can_r else "#555d69", bg="#1a2736" if can_r else "#161920")
+        u_bg_on = "#1a2736" if is_dark else "#ddf4ff"
+        u_bg_off = "#161920" if is_dark else "#f6f8fa"
+        u_fg_on = "#79c0ff" if is_dark else "#0969da"
+        u_fg_off = "#555d69" if is_dark else "#8c959f"
+        self.btn_undo.configure(fg=u_fg_on if can_u else u_fg_off, bg=u_bg_on if can_u else u_bg_off)
+        self.btn_redo.configure(fg=u_fg_on if can_r else u_fg_off, bg=u_bg_on if can_r else u_bg_off)
         has_gaps = bool(self.nle.get_timeline_gaps())
-        self.btn_close_gaps.configure(fg="#79c0ff" if has_gaps else "#555d69")
+        self.btn_close_gaps.configure(fg=u_fg_on if has_gaps else u_fg_off)
 
         # 1. Background Track Lanes
-        c.create_rectangle(self.HEADER_W, self.RULER_H, cw, ch, fill="#11141a", outline="")
+        bg_fill = "#11141a" if is_dark else "#f6f8fa"
+        c.create_rectangle(self.HEADER_W, self.RULER_H, cw, ch, fill=bg_fill, outline="")
         cur_y = self.RULER_H - int(self.v_scroll_px)
         for idx, tspec in enumerate(self.track_specs):
             th = self._get_track_height(tspec)
             tkey = tspec[0]
             is_locked = bool(hasattr(self.nle, "is_track_locked") and self.nle.is_track_locked(tkey))
-            lane_bg = "#13171f" if idx % 2 == 0 else "#161b24"
-            if not self.nle.track_enabled.get(tkey, True):
-                lane_bg = "#0d0f13"
-            elif is_locked:
-                lane_bg = "#19150f"
+            if is_dark:
+                lane_bg = "#13171f" if idx % 2 == 0 else "#161b24"
+                if not self.nle.track_enabled.get(tkey, True):
+                    lane_bg = "#0d0f13"
+                elif is_locked:
+                    lane_bg = "#19150f"
+            else:
+                lane_bg = "#f6f8fa" if idx % 2 == 0 else "#ffffff"
+                if not self.nle.track_enabled.get(tkey, True):
+                    lane_bg = "#eaeef2"
+                elif is_locked:
+                    lane_bg = "#fff8e1"
             if cur_y + th > self.RULER_H and cur_y < ch:
                 c.create_rectangle(self.HEADER_W, cur_y, cw, cur_y + th, fill=lane_bg, outline="")
                 if is_locked:
                     c.create_text(cw - 12, cur_y + th // 2, text="🔒", fill="#e3b341", anchor="e", font=("Segoe UI", 8))
-                c.create_line(0, cur_y + th, cw, cur_y + th, fill="#242a35", width=1)
+                c.create_line(0, cur_y + th, cw, cur_y + th, fill="#242a35" if is_dark else "#d0d7de", width=1)
             cur_y += th
 
         # 2. Adaptive High-Zoom Timecode Ruler Ticks & Vertical Grid Lines
@@ -2475,6 +2646,22 @@ class DaVinciTimelinePanel(ttk.Frame):
                     full_clip_w = max(1.0, ax1 - ax0)
                     vol_mul = min(1.5, float(clip.get("volume", 1.0)))
 
+                    sub_clips = clip.get("sub_clips")
+                    sub_map = None
+                    tot_tl_dur = 0.0
+                    sc_i = 0
+                    if sub_clips:
+                        sub_map = []
+                        cur_off = 0.0
+                        for sc in sub_clips:
+                            sc_s0 = float(sc.get("audio_src_start", sc["src_start"]))
+                            sc_s1 = float(sc.get("audio_src_end", sc["src_end"]))
+                            sc_spd = max(0.25, float(sc.get("speed", 1.0)))
+                            sc_dur = float(sc.get("tl_dur", (float(sc["src_end"]) - float(sc["src_start"])) / sc_spd))
+                            sub_map.append((cur_off, cur_off + sc_dur, sc_s0, sc_s1, max(0.001, sc_dur)))
+                            cur_off += sc_dur
+                        tot_tl_dur = max(0.05, cur_off)
+
                     step_px = 1
                     top_pts = []
                     bot_pts = []
@@ -2482,32 +2669,62 @@ class DaVinciTimelinePanel(ttk.Frame):
                     wf_dur = float(getattr(self, "waveform_duration", 0.0) or getattr(peaks, "duration", 0.0) or 0.0)
                     wf_total = wf_dur if wf_dur > 0.1 else src_total
 
+                    def _sample_peaks(t_a: float, t_b: float) -> float:
+                        if n_peaks <= 0 or wf_total <= 0:
+                            return 0.0
+                        if t_b < t_a:
+                            t_a, t_b = t_b, t_a
+                        fp0 = max(0.0, min(float(n_peaks - 1), (t_a / wf_total) * (n_peaks - 1)))
+                        fp1 = max(0.0, min(float(n_peaks - 1), (t_b / wf_total) * (n_peaks - 1)))
+                        ip0 = int(fp0)
+                        ip1 = int(fp1)
+                        if ip1 > ip0:
+                            sub = peaks[max(0, ip0): min(n_peaks, ip1 + 1)]
+                            if not sub:
+                                return 0.0
+                            mx = max(sub)
+                            if len(sub) > 6:
+                                avg = sum(sub) / len(sub)
+                                return min(1.0, 0.45 * mx + 0.55 * min(1.0, avg * 1.7))
+                            return mx
+                        if 0 <= ip0 < n_peaks:
+                            if ip0 + 1 < n_peaks:
+                                frac = fp0 - ip0
+                                return (1.0 - frac) * peaks[ip0] + frac * peaks[ip0 + 1]
+                            return peaks[ip0]
+                        return 0.0
+
                     for bx in range(int(a_dx0 + 1), int(a_dx1 - 1), step_px):
                         rel_frac0 = max(0.0, min(1.0, (bx - ax0) / full_clip_w))
                         rel_frac1 = max(0.0, min(1.0, (bx + step_px - ax0) / full_clip_w))
-                        t0 = cs0 + rel_frac0 * c_span
-                        t1 = cs0 + rel_frac1 * c_span
-                        if t1 < t0:
-                            t0, t1 = t1, t0
-
-                        if n_peaks > 0 and wf_total > 0:
-                            float_pos0 = max(0.0, min(float(n_peaks - 1), (t0 / wf_total) * (n_peaks - 1)))
-                            float_pos1 = max(0.0, min(float(n_peaks - 1), (t1 / wf_total) * (n_peaks - 1)))
-                            ip0 = int(float_pos0)
-                            ip1 = int(float_pos1)
-                            if ip1 > ip0:
-                                sub = peaks[max(0, ip0): min(n_peaks, ip1 + 1)]
-                                amp = max(sub) if sub else 0.0
-                            elif 0 <= ip0 < n_peaks:
-                                if ip0 + 1 < n_peaks:
-                                    frac = float_pos0 - ip0
-                                    amp = (1.0 - frac) * peaks[ip0] + frac * peaks[ip0 + 1]
-                                else:
-                                    amp = peaks[ip0]
-                            else:
-                                amp = 0.0
-                        else:
+                        if sub_map:
+                            lt0 = rel_frac0 * tot_tl_dur
+                            lt1 = rel_frac1 * tot_tl_dur
+                            if lt1 < lt0:
+                                lt0, lt1 = lt1, lt0
+                            while sc_i + 1 < len(sub_map) and lt0 >= sub_map[sc_i][1]:
+                                sc_i += 1
                             amp = 0.0
+                            scan_i = sc_i
+                            while scan_i < len(sub_map):
+                                off0, off1, s0, s1, s_dur = sub_map[scan_i]
+                                if off0 > lt1:
+                                    break
+                                ov0 = max(lt0, off0)
+                                ov1 = min(lt1, off1)
+                                if ov1 >= ov0:
+                                    f0 = max(0.0, min(1.0, (ov0 - off0) / s_dur))
+                                    f1 = max(0.0, min(1.0, (ov1 - off0) / s_dur))
+                                    val = _sample_peaks(s0 + f0 * (s1 - s0), s0 + f1 * (s1 - s0))
+                                    if val > amp:
+                                        amp = val
+                                if off1 >= lt1:
+                                    break
+                                scan_i += 1
+                        else:
+                            t0 = cs0 + rel_frac0 * c_span
+                            t1 = cs0 + rel_frac1 * c_span
+                            amp = _sample_peaks(t0, t1)
 
                         amp = min(1.0, max(0.0, amp * vol_mul))
                         if amp <= 0.001:
@@ -2628,7 +2845,7 @@ class DaVinciTimelinePanel(ttk.Frame):
         self._blade_txt_id = c.create_text(0, 0, text="", anchor="w", fill="#ffd700", font=("Consolas", 8, "bold"), state="hidden")
 
         # 7. Left Track Headers Column (scrolls vertically with tracks)
-        c.create_rectangle(0, self.RULER_H, self.HEADER_W, ch, fill="#191d26", outline="")
+        c.create_rectangle(0, self.RULER_H, self.HEADER_W, ch, fill="#191d26" if is_dark else "#e8ecf2", outline="")
 
         hy = self.RULER_H - int(self.v_scroll_px)
         for tspec in self.track_specs:
@@ -2641,9 +2858,10 @@ class DaVinciTimelinePanel(ttk.Frame):
             act_sym = tspec[6]
             en = self.nle.track_enabled.get(tkey, True)
             if hy + th > self.RULER_H and hy < ch:
-                c.create_rectangle(0, hy, self.HEADER_W, hy + th, fill="#1a1f29" if en else "#12151c", outline="")
+                hdr_row_bg = ("#1a1f29" if en else "#12151c") if is_dark else ("#f0f3f6" if en else "#e1e4e8")
+                c.create_rectangle(0, hy, self.HEADER_W, hy + th, fill=hdr_row_bg, outline="")
                 c.create_rectangle(0, hy + 1, 4, hy + th - 1, fill=col_body if en else "#30363d", outline="")
-                c.create_line(0, hy + th, self.HEADER_W, hy + th, fill="#282f3c", width=1)
+                c.create_line(0, hy + th, self.HEADER_W, hy + th, fill="#282f3c" if is_dark else "#d0d7de", width=1)
 
                 # Eye / Speaker toggle box (x: 6..34)
                 is_audio_t = (tkey in ("A1", "A2") or tkey.startswith("AUD"))
@@ -2667,53 +2885,54 @@ class DaVinciTimelinePanel(ttk.Frame):
                 # Track title
                 t_label = lbl_ar if ar else lbl_en
                 f_sz = 7 if th < 24 else 8
-                c.create_text(38, hy + th // 2, text=t_label, anchor="w", fill="#e6edf3" if en else "#8b949e", font=("Segoe UI", f_sz, "bold"))
+                title_fg = ("#e6edf3" if en else "#8b949e") if is_dark else ("#24292f" if en else "#6e7781")
+                c.create_text(38, hy + th // 2, text=t_label, anchor="w", fill=title_fg, font=("Segoe UI", f_sz, "bold"))
 
                 # Lock / Unlock toggle box (x: HEADER_W - 44 .. HEADER_W - 24)
                 is_locked = bool(hasattr(self.nle, "is_track_locked") and self.nle.is_track_locked(tkey))
                 lx0, lx1 = self.HEADER_W - 44, self.HEADER_W - 24
                 ly0, ly1 = hy + (th // 2) - bh // 2, hy + (th // 2) + bh // 2
-                c.create_rectangle(lx0, ly0, lx1, ly1, fill="#382b14" if is_locked else "#202530", outline="#e3b341" if is_locked else "#384152")
-                c.create_text((lx0 + lx1) // 2, hy + th // 2, text="🔒" if is_locked else "🔓", fill="#ffd700" if is_locked else "#6e7681", font=("Segoe UI", 7 if th < 24 else 8))
+                c.create_rectangle(lx0, ly0, lx1, ly1, fill="#382b14" if is_locked else ("#202530" if is_dark else "#e1e4e8"), outline="#e3b341" if is_locked else ("#384152" if is_dark else "#b0b8c1"))
+                c.create_text((lx0 + lx1) // 2, hy + th // 2, text="🔒" if is_locked else "🔓", fill="#ffd700" if is_locked else ("#6e7681" if is_dark else "#57606a"), font=("Segoe UI", 7 if th < 24 else 8))
 
                 # Per-Track Quick Add / Split Button (x: HEADER_W-22 .. HEADER_W-5)
                 bx0, bx1 = self.HEADER_W - 22, self.HEADER_W - 5
                 by0, by1 = hy + (th // 2) - bh // 2, hy + (th // 2) + bh // 2
-                c.create_rectangle(bx0, by0, bx1, by1, fill=col_hdr if en else "#252a34", outline="#485266")
+                c.create_rectangle(bx0, by0, bx1, by1, fill=col_hdr if en else ("#252a34" if is_dark else "#d0d7de"), outline="#485266" if is_dark else "#b0b8c1")
                 c.create_text((bx0 + bx1) // 2, hy + th // 2, text=act_sym, fill="#ffffff", font=("Segoe UI", f_sz, "bold"))
             hy += th
 
-        c.create_line(self.HEADER_W, self.RULER_H, self.HEADER_W, ch, fill="#343b48", width=1)
+        c.create_line(self.HEADER_W, self.RULER_H, self.HEADER_W, ch, fill="#343b48" if is_dark else "#d0d7de", width=1)
 
         # 8. Pinned Top Ruler & Top-Left Timecode Header (PINNED ON TOP)
-        c.create_rectangle(self.HEADER_W, 0, cw, self.RULER_H, fill="#181c24", outline="")
-        c.create_line(self.HEADER_W, self.RULER_H, cw, self.RULER_H, fill="#343b48", width=1)
+        c.create_rectangle(self.HEADER_W, 0, cw, self.RULER_H, fill="#181c24" if is_dark else "#e1e4e8", outline="")
+        c.create_line(self.HEADER_W, self.RULER_H, cw, self.RULER_H, fill="#343b48" if is_dark else "#d0d7de", width=1)
 
         for tx, is_major, t_val, tc_prec in ruler_ticks_info:
             if is_major:
-                c.create_line(tx, self.RULER_H - 9, tx, self.RULER_H, fill="#8b949e", width=1)
+                c.create_line(tx, self.RULER_H - 9, tx, self.RULER_H, fill="#8b949e" if is_dark else "#57606a", width=1)
                 c.create_text(
                     tx + 3, 4,
                     text=self._fmt_tc(t_val, tc_prec),
                     anchor="nw",
-                    fill="#9ca3af",
+                    fill="#9ca3af" if is_dark else "#24292f",
                     font=("Consolas", 8),
                 )
             else:
-                c.create_line(tx, self.RULER_H - 4, tx, self.RULER_H, fill="#484f58", width=1)
+                c.create_line(tx, self.RULER_H - 4, tx, self.RULER_H, fill="#484f58" if is_dark else "#b0b8c1", width=1)
 
         # Top-Left Timecode Box
-        c.create_rectangle(0, 0, self.HEADER_W, self.RULER_H, fill="#191d26", outline="")
-        c.create_rectangle(2, 2, self.HEADER_W - 3, self.RULER_H - 2, fill="#101319", outline="#2b313d")
+        c.create_rectangle(0, 0, self.HEADER_W, self.RULER_H, fill="#191d26" if is_dark else "#e8ecf2", outline="")
+        c.create_rectangle(2, 2, self.HEADER_W - 3, self.RULER_H - 2, fill="#101319" if is_dark else "#ffffff", outline="#2b313d" if is_dark else "#d0d7de")
         self._tc_text_id = c.create_text(
             self.HEADER_W // 2,
             self.RULER_H // 2,
             text=self._fmt_tc(self.playhead_sec, "tenth"),
-            fill="#ff5533",
+            fill="#ff5533" if is_dark else "#cf222e",
             font=("Consolas", 9, "bold"),
         )
-        c.create_line(self.HEADER_W, 0, self.HEADER_W, self.RULER_H, fill="#343b48", width=1)
-        c.create_line(0, self.RULER_H, self.HEADER_W, self.RULER_H, fill="#343b48", width=1)
+        c.create_line(self.HEADER_W, 0, self.HEADER_W, self.RULER_H, fill="#343b48" if is_dark else "#d0d7de", width=1)
+        c.create_line(0, self.RULER_H, self.HEADER_W, self.RULER_H, fill="#343b48" if is_dark else "#d0d7de", width=1)
 
         # 9. DaVinci Resolve Red Playhead (persistent IDs for O(1) playback updates)
         tracks_bottom_y = max(ch, cur_y)
@@ -2845,8 +3064,9 @@ class DaVinciTimelinePanel(ttk.Frame):
 
         tot_dur = max(0.3, self.nle.total_duration)
         _vw, tot_px = self._viewport_metrics()
-        # Cap snap threshold so it never exceeds 0.35s even during small window sizes
-        thresh_sec = max(0.12, min(0.35, 20.0 * (tot_dur / max(100.0, tot_px))))
+        # Pixel-based snap threshold (14px radius on screen, at least 1 frame 0.04s)
+        sec_per_px = tot_dur / max(10.0, tot_px)
+        thresh_sec = max(0.04, 14.0 * sec_per_px)
 
         ignored = set()
         if ignore_ref:
@@ -2864,13 +3084,16 @@ class DaVinciTimelinePanel(ttk.Frame):
         # 1. Video & Audio Clips (V1, A1)
         for idx, c in enumerate(self.nle.clips):
             if ("clip", idx) not in ignored and ("V1_clip", idx) not in ignored:
-                candidates.append(float(c.get("tl_start", 0.0)))
-                candidates.append(float(c.get("tl_end", float(c.get("tl_start", 0.0)) + 1.0)))
+                tl_s = float(c.get("tl_start", 0.0))
+                tl_dur = float(c.get("tl_dur", max(0.01, float(c.get("src_end", 1.0)) - float(c.get("src_start", 0.0)))))
+                tl_e = float(c.get("tl_end", tl_s + tl_dur))
+                candidates.append(tl_s)
+                candidates.append(tl_e)
 
             if ("clip", idx) not in ignored and ("A1_clip", idx) not in ignored:
                 if c.get("audio_tl_start") is not None:
                     a_s = float(c["audio_tl_start"])
-                    a_dur = float(c.get("audio_tl_dur", c.get("tl_dur", 1.0)))
+                    a_dur = float(c.get("audio_tl_dur", c.get("tl_dur", max(0.01, float(c.get("src_end", 1.0)) - float(c.get("src_start", 0.0))))))
                     candidates.append(a_s)
                     candidates.append(a_s + a_dur)
 
@@ -2917,6 +3140,14 @@ class DaVinciTimelinePanel(ttk.Frame):
                 continue
             candidates.append(float(it.get("start_sec", 0.0)))
             candidates.append(float(it.get("end_sec", float(it.get("start_sec", 0.0)) + 1.0)))
+
+        # 6. Extra tracks if dynamically added
+        for tkey, items in getattr(self.nle, "extra_tracks", {}).items():
+            for idx, it in enumerate(items):
+                if (tkey, idx) in ignored:
+                    continue
+                candidates.append(float(it.get("start_sec", 0.0)))
+                candidates.append(float(it.get("end_sec", float(it.get("start_sec", 0.0)) + 1.0)))
 
         best_d = thresh_sec
         snapped = raw_sec
@@ -3048,7 +3279,7 @@ class DaVinciTimelinePanel(ttk.Frame):
         # 2. Ruler or Red Playhead Needle -> Scrub Playhead (O(1) update)
         if my <= self.RULER_H or abs(mx - px) <= 14:
             self._drag_action = "scrub"
-            raw_sec = self._x_to_sec(mx)
+            raw_sec = self._x_to_sec(max(self.HEADER_W, mx))
             if getattr(self, "snap_enabled", True):
                 sec, guide = self._snap_time(raw_sec, ignore_ref="playhead")
                 self._snap_guide_sec = guide
@@ -3277,7 +3508,13 @@ class DaVinciTimelinePanel(ttk.Frame):
             self._marquee_start_x = mx
             self._marquee_start_y = my
             self._drag_start_x = mx
-            sec = self._x_to_sec(max(self.HEADER_W, mx))
+            raw_sec = self._x_to_sec(max(self.HEADER_W, mx))
+            if getattr(self, "snap_enabled", True):
+                sec, guide = self._snap_time(raw_sec, ignore_ref="playhead")
+                self._snap_guide_sec = guide
+            else:
+                sec = raw_sec
+                self._snap_guide_sec = None
             self.playhead_sec = sec
             self.redraw()
             self.on_scrub(sec, False)
@@ -4580,12 +4817,16 @@ class DaVinciTimelinePanel(ttk.Frame):
         if self.on_split_silences:
             menu.add_separator()
             menu.add_command(
-                label="⚡ " + ("حذف السكتات تلقائياً" if ar else "Auto-Remove Silences"),
-                command=lambda: self.on_split_silences(True),
+                label="⚡ " + ("حذف السكتات ودمج المقطع (ملف واحد)" if ar else "Auto-Remove Silences & Merge"),
+                command=lambda: self._call_split_silences(True, True),
             )
             menu.add_command(
-                label="🔇 " + ("تقسيم السكتات للمراجعة" if ar else "Split Silences for Review"),
-                command=lambda: self.on_split_silences(False),
+                label="✂️ " + ("حذف السكتات وتركها كمقاطع منفصلة" if ar else "Remove Silences (Separate Clips)"),
+                command=lambda: self._call_split_silences(True, False),
+            )
+            menu.add_command(
+                label="🔇 " + ("تقسيم السكتات وكتمها للمراجعة" if ar else "Split Silences for Review"),
+                command=lambda: self._call_split_silences(False, False),
             )
         menu.add_separator()
         menu.add_command(
@@ -4696,6 +4937,7 @@ class DaVinciTimelinePanel(ttk.Frame):
             if new_name is not None and new_name.strip():
                 self.nle.push_undo()
                 c["name"] = new_name.strip()
+                c["custom_name"] = True
                 self.on_modified()
                 self.redraw()
                 self.show_hud_toast(f"✏️ {c['name']}")
@@ -4713,6 +4955,16 @@ class DaVinciTimelinePanel(ttk.Frame):
             app = getattr(app, "parent", None)
         if app and hasattr(app, "open_video_transitions_dialog"):
             app.open_video_transitions_dialog(target_cut_index=clip_idx)
+
+    def _merge_all_clips_action(self):
+        ar = self._is_ar()
+        if not self.nle.clips:
+            self.show_hud_toast("⚠️ لا توجد مقاطع للدمج" if ar else "⚠️ No clips to merge")
+            return
+        if len(self.nle.clips) == 1:
+            self.show_hud_toast("ℹ️ التايم لاين يحتوي بالفعل على مقطع واحد فقط" if ar else "ℹ️ Timeline already has only one clip")
+            return
+        self._join_clips_action(list(range(len(self.nle.clips))))
 
     def _join_clips_action(self, indices: List[int]):
         ar = self._is_ar()

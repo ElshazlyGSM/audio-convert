@@ -1300,25 +1300,24 @@ class SongCoverApp(
                     ctypes.windll.dwmapi.DwmSetWindowAttribute(
                         hwnd, 19, ctypes.byref(val), ctypes.sizeof(val)
                     )
-                # DWMWA_CAPTION_COLOR = 35 (Windows 11 build 22000+) - explicitly set titlebar color
+                # DWMWA_CAPTION_COLOR = 35, DWMWA_TEXT_COLOR = 36, DWMWA_BORDER_COLOR = 34 (Win11 22000+)
                 if is_dark:
                     cap_color = ctypes.c_uint(0x00201B18)  # #181b20 in BGR format
-                    ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                        hwnd, 35, ctypes.byref(cap_color), ctypes.sizeof(cap_color)
-                    )
                     txt_color = ctypes.c_uint(0x00F3EDE6)  # #e6edf3 in BGR format
-                    ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                        hwnd, 36, ctypes.byref(txt_color), ctypes.sizeof(txt_color)
-                    )
+                    brd_color = ctypes.c_uint(0x00473B34)  # #343b47 in BGR format
                 else:
                     cap_color = ctypes.c_uint(0x00F0F0F0)  # #f0f0f0 in BGR format
-                    ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                        hwnd, 35, ctypes.byref(cap_color), ctypes.sizeof(cap_color)
-                    )
                     txt_color = ctypes.c_uint(0x001A1A1A)  # #1a1a1a in BGR format
-                    ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                        hwnd, 36, ctypes.byref(txt_color), ctypes.sizeof(txt_color)
-                    )
+                    brd_color = ctypes.c_uint(0x00D0D0D0)  # #d0d0d0 in BGR format
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, 35, ctypes.byref(cap_color), ctypes.sizeof(cap_color)
+                )
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, 36, ctypes.byref(txt_color), ctypes.sizeof(txt_color)
+                )
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, 34, ctypes.byref(brd_color), ctypes.sizeof(brd_color)
+                )
 
                 # Force Windows DWM to redraw the non-client frame (title bar) immediately
                 ctypes.windll.user32.SetWindowPos(
@@ -1347,6 +1346,23 @@ class SongCoverApp(
         except Exception:
             pass
         self._set_window_immersive_dark_mode(window, is_dark)
+        try:
+            def _on_top_map(ev, w=window):
+                if ev.widget == w:
+                    cur_dark = getattr(self, "theme_var", None) and self.theme_var.get() == "dark"
+                    self._set_window_immersive_dark_mode(w, cur_dark)
+            if not getattr(window, "_dwm_map_bound", False):
+                window._dwm_map_bound = True
+                window.bind("<Map>", _on_top_map, add="+")
+            window.after(25, lambda w=window: self._set_window_immersive_dark_mode(w, getattr(self, "theme_var", None) and self.theme_var.get() == "dark"))
+            window.after(120, lambda w=window: self._set_window_immersive_dark_mode(w, getattr(self, "theme_var", None) and self.theme_var.get() == "dark"))
+        except Exception:
+            pass
+        if hasattr(window, "apply_theme") and callable(window.apply_theme):
+            try:
+                window.apply_theme(is_dark)
+            except Exception:
+                pass
         try:
             from ui_dialogs.modern_prompt_dialog import center_window
             center_window(window, parent=self)
@@ -1554,19 +1570,105 @@ class SongCoverApp(
                     pass
 
             bg = "#f0f0f0"
+            card_bg = "#ffffff"
+            fg = "#1f2328"
+            muted_fg = "#57606a"
+            border_col = "#d0d7de"
+            border_hover = "#b0b8c1"
+            input_bg = "#ffffff"
+            btn_bg = "#f6f8fa"
+            btn_hover = "#eaeef2"
+            btn_pressed = "#e1e4e8"
+            accent_blue = "#0969da"
+            accent_blue_hover = "#218bff"
+            accent_green = "#1a7f37"
+            accent_green_hover = "#2da44e"
+
             self.configure(bg=bg)
 
             # Standard style configurations for Light
-            style.configure(".", background=bg, foreground="#000000")
+            style.configure(".", background=bg, foreground=fg, bordercolor=border_col, lightcolor=border_col, darkcolor=border_col)
             style.configure("TFrame", background=bg)
-            style.configure("TLabel", background=bg, foreground="#000000")
-            style.configure("TLabelframe", background=bg)
-            style.configure("TLabelframe.Label", background=bg, foreground="#000000", font=("Segoe UI", 9, "bold"))
-            style.configure("Player.TButton", font=("Segoe UI", 9), padding=(4, 2))
-            style.configure("PrimaryPlayer.TButton", font=("Segoe UI", 10, "bold"), padding=(6, 4))
-            style.configure("Action.TButton", font=("Segoe UI", 10, "bold"), padding=(8, 4))
+            style.configure("TLabel", background=bg, foreground=fg)
+            style.configure("TLabelframe", background=bg, bordercolor=border_col, lightcolor=border_col, darkcolor=border_col)
+            style.configure("TLabelframe.Label", background=bg, foreground=fg, font=("Segoe UI", 9, "bold"))
 
-            style.configure("TSpinbox", fieldbackground="#ffffff", background="#e1e1e1", foreground="#000000", arrowcolor="#000000", bordercolor="#adadad", padding=3)
+            # Buttons
+            style.configure("TButton", background=btn_bg, foreground=fg, bordercolor=border_col, lightcolor=border_col, darkcolor=border_col, padding=(5, 3))
+            style.map("TButton",
+                background=[("pressed", btn_pressed), ("active", btn_hover), ("disabled", bg)],
+                foreground=[("disabled", muted_fg), ("active", fg)],
+                bordercolor=[("active", border_hover)]
+            )
+
+            style.configure("Player.TButton", background="#ffffff", foreground=fg, bordercolor=border_col, lightcolor=border_col, darkcolor=border_col, font=("Segoe UI", 9), padding=(4, 2))
+            style.map("Player.TButton",
+                background=[("pressed", btn_pressed), ("active", btn_hover), ("disabled", bg)],
+                foreground=[("disabled", muted_fg), ("active", fg)],
+                bordercolor=[("active", border_hover)]
+            )
+
+            style.configure("PrimaryPlayer.TButton", background=accent_blue, foreground="#ffffff", bordercolor=border_col, lightcolor=border_col, darkcolor=border_col, font=("Segoe UI", 10, "bold"), padding=(6, 4))
+            style.map("PrimaryPlayer.TButton",
+                background=[("pressed", "#0757b3"), ("active", accent_blue_hover), ("disabled", bg)],
+                foreground=[("disabled", muted_fg), ("active", "#ffffff")]
+            )
+
+            style.configure("Action.TButton", background=accent_green, foreground="#ffffff", bordercolor=border_col, lightcolor=border_col, darkcolor=border_col, font=("Segoe UI", 10, "bold"), padding=(8, 4))
+            style.map("Action.TButton",
+                background=[("pressed", "#14622b"), ("active", accent_green_hover), ("disabled", bg)],
+                foreground=[("disabled", muted_fg), ("active", "#ffffff")]
+            )
+
+            # Notebook & Tabs
+            style.configure("TNotebook", background=bg, bordercolor=border_col, tabmargins=[2, 4, 2, 0])
+            style.configure("TNotebook.Tab", background="#e8ecf2", foreground=muted_fg, padding=[12, 5], bordercolor=border_col, lightcolor=border_col)
+            style.map("TNotebook.Tab",
+                background=[("selected", card_bg), ("active", btn_bg)],
+                foreground=[("selected", fg), ("active", fg)]
+            )
+
+            # Entry, Spinbox & Combobox
+            style.configure("TEntry", fieldbackground=input_bg, foreground=fg, insertcolor=fg, bordercolor=border_col, lightcolor=border_col, darkcolor=border_col, padding=3)
+            style.configure("TSpinbox", fieldbackground=input_bg, background=btn_bg, foreground=fg, arrowcolor=fg, bordercolor=border_col, lightcolor=border_col, darkcolor=border_col, insertcolor=fg, padding=3)
+            style.map("TSpinbox",
+                fieldbackground=[("readonly", input_bg), ("disabled", bg), ("active", input_bg)],
+                foreground=[("disabled", muted_fg), ("active", fg)],
+                arrowcolor=[("disabled", muted_fg), ("active", accent_blue)],
+                bordercolor=[("focus", accent_blue), ("active", border_hover)],
+            )
+            style.configure("TCombobox", fieldbackground=input_bg, background=btn_bg, foreground=fg, arrowcolor=fg, bordercolor=border_col, lightcolor=border_col, darkcolor=border_col, padding=2)
+            style.map("TCombobox",
+                fieldbackground=[("readonly", input_bg), ("disabled", bg)],
+                foreground=[("readonly", fg), ("disabled", muted_fg)],
+                selectbackground=[("readonly", accent_blue)],
+                selectforeground=[("readonly", "#ffffff")]
+            )
+
+            # Checkbutton & Radiobutton
+            style.configure("TCheckbutton", background=bg, foreground=fg, indicatorbackground=input_bg, indicatorforeground=accent_blue, upperbordercolor=border_col, lowerbordercolor=border_col)
+            style.map("TCheckbutton",
+                background=[("active", bg)],
+                foreground=[("active", fg), ("disabled", muted_fg)],
+                indicatorbackground=[("selected", accent_blue), ("pressed", input_bg)],
+                indicatorforeground=[("selected", "#ffffff")]
+            )
+            style.configure("TRadiobutton", background=bg, foreground=fg, indicatorbackground=input_bg, indicatorforeground=accent_blue, upperbordercolor=border_col, lowerbordercolor=border_col)
+            style.map("TRadiobutton",
+                background=[("active", bg)],
+                foreground=[("active", fg), ("disabled", muted_fg)],
+                indicatorbackground=[("selected", accent_blue), ("pressed", input_bg)],
+                indicatorforeground=[("selected", "#ffffff")]
+            )
+
+            # Scale, Progressbar, Scrollbar, Separator
+            style.configure("Horizontal.TScale", background=bg, troughcolor="#e1e4e8", sliderrelief="flat", bordercolor=border_col)
+            style.configure("Horizontal.TProgressbar", background=accent_green, troughcolor="#e1e4e8", bordercolor=border_col)
+            style.configure("Vertical.TScrollbar", background=btn_bg, troughcolor=bg, bordercolor=border_col, arrowcolor=fg)
+            style.map("Vertical.TScrollbar", background=[("active", btn_hover)])
+            style.configure("Horizontal.TScrollbar", background=btn_bg, troughcolor=bg, bordercolor=border_col, arrowcolor=fg)
+            style.map("Horizontal.TScrollbar", background=[("active", btn_hover)])
+            style.configure("TSeparator", background=border_col)
 
             # Combobox Popdown Listbox & Spinbox options
             self.option_add("*TCombobox*Listbox.background", "#ffffff")
@@ -1577,6 +1679,10 @@ class SongCoverApp(
             self.option_add("*Spinbox.foreground", "#000000")
             self.option_add("*Spinbox.insertBackground", "#000000")
             self.option_add("*Spinbox.buttonBackground", "#e1e1e1")
+            self.option_add("*Spinbox.selectBackground", "#0078d7")
+            self.option_add("*Spinbox.selectForeground", "#ffffff")
+            self.option_add("*TSpinbox*background", "#ffffff")
+            self.option_add("*TSpinbox*foreground", "#000000")
 
             # Native Text & Canvas widgets
             if hasattr(self, "log"):
@@ -1621,6 +1727,80 @@ class SongCoverApp(
                 self.custom_cover_text_label.configure(foreground="#555555")
             if hasattr(self, "youtube_detail_label"):
                 self.youtube_detail_label.configure(foreground="#0066cc")
+
+        # Synchronize Inspector, Player Timelines, PanedWindows, Text and Timeline widgets
+        insp_bg = "#181b20" if is_dark else "#f0f0f0"
+        if hasattr(self, "inspector_canvas") and self.inspector_canvas.winfo_exists():
+            try:
+                self.inspector_canvas.configure(bg=insp_bg)
+            except Exception:
+                pass
+
+        pvt_bg = "#161b22" if is_dark else "#e1e4e8"
+        if hasattr(self, "player_visual_timeline") and self.player_visual_timeline.winfo_exists():
+            try:
+                self.player_visual_timeline.configure(bg=pvt_bg)
+            except Exception:
+                pass
+
+        pw_bg = "#343b47" if is_dark else "#d0d7de"
+        for pw in (getattr(self, "nle_v_paned", None), getattr(self, "top_h_paned", None)):
+            if pw and pw.winfo_exists():
+                try:
+                    pw.configure(bg=pw_bg)
+                except Exception:
+                    pass
+
+        if hasattr(self, "btn_drag_trans") and self.btn_drag_trans.winfo_exists():
+            try:
+                self.btn_drag_trans.configure(
+                    bg="#1c2433" if is_dark else "#e8f0fe",
+                    fg="#58a6ff" if is_dark else "#0969da",
+                )
+            except Exception:
+                pass
+
+        # Update Classic tk.Spinbox in Inspector
+        sp_bg = "#252b36" if is_dark else "#ffffff"
+        sp_fg = "#e6edf3" if is_dark else "#1f2328"
+        sp_btn = "#2b323f" if is_dark else "#e1e1e1"
+        for sp in (getattr(self, "vid_zoom_spin", None), getattr(self, "vid_panx_spin", None), getattr(self, "vid_pany_spin", None)):
+            if sp and sp.winfo_exists():
+                try:
+                    sp.configure(
+                        bg=sp_bg,
+                        fg=sp_fg,
+                        insertbackground=sp_fg,
+                        buttonbackground=sp_btn,
+                        selectbackground="#1f6feb" if is_dark else "#0969da",
+                        selectforeground="#ffffff",
+                    )
+                except Exception:
+                    pass
+
+        # Update Bidi text inputs
+        if hasattr(self, "entry_export_custom_name") and hasattr(self.entry_export_custom_name, "set_theme"):
+            try:
+                self.entry_export_custom_name.set_theme(is_dark)
+            except Exception:
+                pass
+
+        # Update Silence Timeline Canvas if present
+        if hasattr(self, "silence_timeline_canvas") and self.silence_timeline_canvas.winfo_exists():
+            try:
+                self.silence_timeline_canvas.configure(
+                    bg="#1f242d" if is_dark else "#e8ecf2",
+                    highlightbackground="#3d4450" if is_dark else "#d0d7de",
+                )
+            except Exception:
+                pass
+
+        # Update DaVinci Timeline Panel
+        if hasattr(self, "davinci_timeline") and hasattr(self.davinci_timeline, "apply_theme"):
+            try:
+                self.davinci_timeline.apply_theme(is_dark)
+            except Exception:
+                pass
 
         # Refresh caption bubbles if present
         if hasattr(self, "_refresh_bubbles_ui") and hasattr(self, "caption_current_result") and self.caption_current_result:
@@ -3395,8 +3575,8 @@ class SongCoverApp(
 
         self.btn_live_cut_silences = ttk.Button(
             self.ctx_frame_silence,
-            text="⚡ حذف السكتات تلقائياً من التايم لاين" if is_ar else "⚡ Auto-Cut Silences on Timeline",
-            command=lambda: self._split_silences_onto_nle_timeline(True),
+            text="⚡ حذف السكتات ودمج المقطع (ملف واحد)" if is_ar else "⚡ Auto-Remove Silences & Merge",
+            command=lambda: self._split_silences_onto_nle_timeline(True, True),
             style="PrimaryPlayer.TButton",
         )
         self.btn_live_cut_silences.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(4, 2))
@@ -3899,13 +4079,22 @@ class SongCoverApp(
 
         self._refresh_modular_export_combos()
 
+        # Automatic PC Shutdown Checkbox
+        self.shutdown_after_export_var = tk.BooleanVar(value=False)
+        self.chk_shutdown_after_export = ttk.Checkbutton(
+            self.ctx_frame_export,
+            text="🔌 " + ("إيقاف تشغيل الكمبيوتر تلقائياً بعد اكتمال التصدير" if is_ar else "Shutdown PC automatically when export completes"),
+            variable=self.shutdown_after_export_var,
+        )
+        self.chk_shutdown_after_export.grid(row=6, column=0, sticky="w", padx=4, pady=(2, 2))
+
         self.master_export_summary_label = ttk.Label(
             self.ctx_frame_export,
             textvariable=self.master_export_summary_var,
             font=("Segoe UI", 8, "italic"),
             wraplength=340,
         )
-        self.master_export_summary_label.grid(row=6, column=0, sticky="ew", pady=(2, 4))
+        self.master_export_summary_label.grid(row=7, column=0, sticky="ew", pady=(2, 4))
 
         self.btn_master_export = ttk.Button(
             self.ctx_frame_export,
@@ -3914,7 +4103,7 @@ class SongCoverApp(
             style="Action.TButton",
             state="disabled",
         )
-        self.btn_master_export.grid(row=7, column=0, sticky="ew", pady=(2, 2))
+        self.btn_master_export.grid(row=8, column=0, sticky="ew", pady=(2, 2))
 
         self.top_h_paned.add(player_panel, minsize=360, stretch="always")
         self.top_h_paned.add(inspector_panel, minsize=480, stretch="always")
@@ -4068,12 +4257,15 @@ class SongCoverApp(
         c.delete("all")
         self._pvt_playhead_id = None
         self._pvt_bg_sig = bg_sig
+        is_dark = getattr(self, "theme_var", None) and self.theme_var.get() == "dark"
+        empty_fill = "#161b22" if is_dark else "#e1e4e8"
         if tot <= 0:
-            c.create_rectangle(0, 0, w, h, fill="#161b22", outline="")
+            c.create_rectangle(0, 0, w, h, fill=empty_fill, outline="")
             return
 
         has_sil = bool(sil_list)
-        c.create_rectangle(0, 0, w, h, fill="#1f6f3d" if has_sil else "#21262d", outline="")
+        base_fill = ("#1f6f3d" if has_sil else "#21262d") if is_dark else ("#2ea043" if has_sil else "#d0d7de")
+        c.create_rectangle(0, 0, w, h, fill=base_fill, outline="")
 
         if has_sil:
             for s_item in sil_list:
@@ -4418,6 +4610,10 @@ class SongCoverApp(
             self.rdo_scope_all.configure(text="🎬 كامل المشروع (فيديو مدمج)" if is_ar else "🎬 Full Sequence (Single Video)")
             self.rdo_scope_sel.configure(text="🎞️ المقطع المحدد فقط" if is_ar else "🎞️ Selected Clip Only")
             self.rdo_scope_sep.configure(text="📂 كل مقطع في ملف منفصل" if is_ar else "📂 Each Clip Separately")
+        if hasattr(self, "chk_shutdown_after_export"):
+            self.chk_shutdown_after_export.configure(
+                text="🔌 " + ("إيقاف تشغيل الكمبيوتر تلقائياً بعد اكتمال التصدير" if is_ar else "Shutdown PC automatically when export completes")
+            )
         if hasattr(self, "btn_cancel_progress"):
             self.btn_cancel_progress.configure(text="🛑 إلغاء" if is_ar else "🛑 Cancel")
 
@@ -4500,7 +4696,7 @@ class SongCoverApp(
             self.lbl_sil_db.configure(text="حد الصمت (dB):" if is_ar else "Threshold (dB):")
             self.lbl_sil_min.configure(text="أقل سكتة(ث):" if is_ar else "Min Sil(s):")
             self.lbl_sil_pad.configure(text="هامش كلام(ث):" if is_ar else "Pad(s):")
-            self.btn_live_cut_silences.configure(text="⚡ حذف السكتات تلقائياً من التايم لاين" if is_ar else "⚡ Auto-Cut Silences on Timeline")
+            self.btn_live_cut_silences.configure(text="⚡ حذف السكتات ودمج المقطع (ملف واحد)" if is_ar else "⚡ Auto-Remove Silences & Merge")
             self.btn_live_mark_silences.configure(text="🔇 كتم السكتات للمراجعة اليدوية" if is_ar else "🔇 Mute Silences for Review")
             self.btn_sil_auto_db_inline.configure(text="✨ كشف تلقائي لمستوى السكتات (Auto dB)" if is_ar else "✨ Auto Detect Threshold (dB)")
         if hasattr(self, "ctx_frame_audio"):
@@ -5721,6 +5917,25 @@ class SongCoverApp(
         ).start()
 
     def _async_load_media_info(self, source_path, extract_waveform=True):
+        if extract_waveform and source_path.is_file() and source_path == self.input_path:
+            def _wf_worker():
+                try:
+                    peaks = extract_audio_waveform_peaks(
+                        source_path,
+                        ffmpeg_exe=str(convert.ffmpeg_executable()),
+                    )
+                    if peaks and self.input_path == source_path:
+                        def _apply_peaks():
+                            if self.input_path == source_path and hasattr(self, "davinci_timeline"):
+                                self.davinci_timeline.waveform_peaks = peaks
+                                wf_d = float(getattr(peaks, "duration", 0.0) or self.media_duration or 0.0)
+                                self.davinci_timeline.waveform_duration = wf_d
+                                self.davinci_timeline.redraw()
+                        self.run_on_main_thread(_apply_peaks)
+                except Exception:
+                    pass
+            threading.Thread(target=_wf_worker, daemon=True).start()
+
         dur_f = 0.0
         vid_w, vid_h = 0, 0
         if source_path.is_file() and source_path == self.input_path:
@@ -5772,24 +5987,6 @@ class SongCoverApp(
                 self.video_estimate_var.set("الحجم التقريبي غير معروف" if is_ar else "Est. unknown")
 
         self.run_on_main_thread(_apply_info)
-
-        # Extract real high-density audio waveform peaks for DaVinci Track A1 in background
-        if extract_waveform and source_path.is_file() and source_path == self.input_path:
-            try:
-                peaks = extract_audio_waveform_peaks(
-                    source_path,
-                    ffmpeg_exe=str(convert.ffmpeg_executable()),
-                    duration=dur_f,
-                )
-                if peaks and self.input_path == source_path:
-                    def _apply_peaks():
-                        if self.input_path == source_path and hasattr(self, "davinci_timeline"):
-                            self.davinci_timeline.waveform_peaks = peaks
-                            self.davinci_timeline.waveform_duration = getattr(peaks, "duration", dur_f)
-                            self.davinci_timeline.redraw()
-                    self.run_on_main_thread(_apply_peaks)
-            except Exception:
-                pass
 
     def open_source(self):
         if not self.input_path:
@@ -7778,19 +7975,11 @@ class SongCoverApp(
             ttk.Label(txt_row, text="النص:" if is_ar else "Text:").grid(row=0, column=0, sticky="nw", padx=(0, 4), pady=(2, 0))
             idx_num = len(self.nle_project.text_items) + 1 if hasattr(self, "nle_project") else 1
             default_txt = f"عنوان احترافي {idx_num}" if is_ar else f"Pro Title {idx_num}"
+            is_dark = getattr(self, "theme_var", None) and self.theme_var.get() == "dark"
             draft_txt_box = BidiCanvasText(
                 txt_row,
                 height=3,
-                bg="#252b36",
-                fg="#ffffff",
-                insertbackground="#ffffff",
-                selectbackground="#1f6feb",
-                selectforeground="#ffffff",
-                relief="solid",
-                bd=1,
-                highlightthickness=1,
-                highlightbackground="#3b4455",
-                highlightcolor="#58a6ff",
+                is_dark=is_dark,
                 font=("Segoe UI", 9),
                 padx=5,
                 pady=4,
@@ -8112,19 +8301,11 @@ class SongCoverApp(
             txt_row.columnconfigure(1, weight=1)
             ttk.Label(txt_row, text="النص:" if is_ar else "Text:").grid(row=0, column=0, sticky="nw", padx=(0, 4), pady=(2, 0))
 
+            is_dark = getattr(self, "theme_var", None) and self.theme_var.get() == "dark"
             txt_box = BidiCanvasText(
                 txt_row,
                 height=3,
-                bg="#252b36",
-                fg="#ffffff",
-                insertbackground="#ffffff",
-                selectbackground="#1f6feb",
-                selectforeground="#ffffff",
-                relief="solid",
-                bd=1,
-                highlightthickness=1,
-                highlightbackground="#3b4455",
-                highlightcolor="#58a6ff",
+                is_dark=is_dark,
                 font=("Segoe UI", 9),
                 padx=5,
                 pady=4,
@@ -9964,7 +10145,40 @@ class SongCoverApp(
                 body_msg = self.text("files_ready")
 
             from ui_dialogs.modern_prompt_dialog import modern_showinfo
-            modern_showinfo(self, title=title_msg, message=body_msg, icon="🎉")
+            if getattr(self, "shutdown_after_export_var", None) and self.shutdown_after_export_var.get():
+                self._trigger_shutdown_countdown()
+            else:
+                modern_showinfo(self, title=title_msg, message=body_msg, icon="🎉")
+
+    def _trigger_shutdown_countdown(self):
+        """Initiates a safe 60-second Windows system shutdown with user alert."""
+        is_ar = (getattr(self, "language_var", None) and self.language_var.get() == "العربية")
+        msg = (
+            "ClipCraft Studio: تم اكتمال رندرة وتصدير الفيديو بنجاح. سيتم إيقاف تشغيل الكمبيوتر خلال 60 ثانية."
+            if is_ar else
+            "ClipCraft Studio: Video export completed successfully. Shutting down PC in 60 seconds."
+        )
+        try:
+            import subprocess
+            subprocess.run(["shutdown", "/s", "/t", "60", "/c", msg], check=False)
+            if hasattr(self, "show_hud_toast"):
+                self.show_hud_toast("🔌 " + ("سيتم إيقاف تشغيل الكمبيوتر خلال 60 ثانية..." if is_ar else "PC will shut down in 60 seconds..."))
+            if hasattr(self, "_append_log"):
+                self._append_log("\n[System] " + ("🔌 تم تفعيل إيقاف تشغيل الكمبيوتر بعد انتهاء التصدير (خلال 60 ثانية)." if is_ar else "🔌 PC shutdown initiated (60s countdown).") + "\n")
+        except Exception as exc:
+            if hasattr(self, "_append_log"):
+                self._append_log(f"Shutdown trigger error: {exc}\n")
+
+    def cancel_system_shutdown(self):
+        """Cancels any pending Windows system shutdown."""
+        try:
+            import subprocess
+            subprocess.run(["shutdown", "/a"], check=False)
+            if hasattr(self, "show_hud_toast"):
+                is_ar = (getattr(self, "language_var", None) and self.language_var.get() == "العربية")
+                self.show_hud_toast("✅ " + ("تم إلغاء إيقاف تشغيل الكمبيوتر" if is_ar else "Shutdown cancelled"))
+        except Exception:
+            pass
 
     def _finish_fetch_youtube_formats(self):
         self._restore_operation_buttons()
@@ -10280,12 +10494,27 @@ class SongCoverApp(
         if not w:
             return False
         try:
+            # 1. Standard text and entry widgets
             if isinstance(w, (tk.Entry, ttk.Entry, tk.Text, tk.Spinbox, ttk.Spinbox)):
                 state = str(w.cget("state"))
                 return state not in ("disabled", "readonly")
             if isinstance(w, ttk.Combobox):
                 state = str(w.cget("state"))
                 return state not in ("readonly", "disabled")
+
+            # 2. BidiCanvasText (frame or its internal canvas)
+            if getattr(w, "_is_bidi_text", False) or w.__class__.__name__ == "BidiCanvasText":
+                return True
+            parent = getattr(w, "master", None)
+            if parent and (getattr(parent, "_is_bidi_text", False) or parent.__class__.__name__ == "BidiCanvasText"):
+                return True
+
+            # 3. Class name inspection fallback
+            w_cls = getattr(w, "winfo_class", lambda: "")()
+            if w_cls in ("Entry", "Text", "TEntry", "Spinbox", "TSpinbox"):
+                return True
+            if parent and getattr(parent, "winfo_class", lambda: "")() in ("BidiCanvasText",):
+                return True
         except Exception:
             pass
         return False
@@ -10294,6 +10523,12 @@ class SongCoverApp(
         widget = getattr(event, "widget", None)
         if self._is_active_typing_widget(widget):
             return None
+        try:
+            focused = self.focus_get()
+            if self._is_active_typing_widget(focused):
+                return None
+        except Exception:
+            pass
 
         top = None
         if widget:
@@ -10329,16 +10564,30 @@ class SongCoverApp(
         return "break"
 
     def _handle_split_at_playhead_shortcut(self, event=None):
-        if self._is_active_typing_widget(getattr(event, "widget", None)):
-            return
+        widget = getattr(event, "widget", None)
+        if self._is_active_typing_widget(widget):
+            return None
+        try:
+            focused = self.focus_get()
+            if self._is_active_typing_widget(focused):
+                return None
+        except Exception:
+            pass
         if hasattr(self, "davinci_timeline"):
             self.davinci_timeline.split_at_playhead()
             return "break"
 
     def _bind_studio_shortcuts(self):
         def _on_key(event):
-            if self._is_active_typing_widget(getattr(event, "widget", None)):
+            widget = getattr(event, "widget", None)
+            if self._is_active_typing_widget(widget):
                 return
+            try:
+                focused = self.focus_get()
+                if self._is_active_typing_widget(focused):
+                    return
+            except Exception:
+                pass
             k = (event.keysym or "").lower()
             kc = getattr(event, "keycode", 0)
             ctrl_held = bool(event.state & 0x0004)

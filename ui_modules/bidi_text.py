@@ -1,6 +1,7 @@
 import tkinter as tk
 import tkinter.font as tkfont
 import re
+from typing import Optional
 
 class BidiCanvasText(tk.Frame):
     """
@@ -28,6 +29,7 @@ class BidiCanvasText(tk.Frame):
         single_line=False,
         placeholder="",
         placeholder_fg="#6e7681",
+        is_dark: Optional[bool] = None,
         **kwargs
     ):
         super().__init__(
@@ -44,6 +46,7 @@ class BidiCanvasText(tk.Frame):
         self.insert_bg = insertbackground
         self.sel_bg = selectbackground
         self.sel_fg = selectforeground
+        self._border_col = highlightbackground
         self.font = tkfont.Font(font=font)
         self.line_h = self.font.metrics("linespace") + 4
         self.pad_x = padx
@@ -62,6 +65,7 @@ class BidiCanvasText(tk.Frame):
         self._is_focused = False
         self._blink_visible = True
         self._blink_after_id = None
+        self._is_bidi_text = True
 
         if self.single_line:
             calc_h = max(28, self.line_h + (self.pad_y * 2))
@@ -74,6 +78,7 @@ class BidiCanvasText(tk.Frame):
             highlightthickness=0,
             bd=0,
         )
+        self.canvas._is_bidi_text = True
         self.canvas.pack(fill="both", expand=True)
 
         self.canvas.bind("<Configure>", self._on_configure)
@@ -85,6 +90,9 @@ class BidiCanvasText(tk.Frame):
         self.canvas.bind("<FocusOut>", self._on_focus_out)
 
         self.canvas.bind("<Key>", self._on_key)
+        self.canvas.bind("<space>", self._on_space)
+        self.canvas.bind("<Key-space>", self._on_space)
+        self.canvas.bind("<KeyRelease-space>", lambda _e: "break")
         self.canvas.bind("<Left>", self._on_arrow_left)
         self.canvas.bind("<Right>", self._on_arrow_right)
         self.canvas.bind("<Up>", self._on_arrow_up)
@@ -107,6 +115,16 @@ class BidiCanvasText(tk.Frame):
         self.canvas.bind("<<Cut>>", lambda _e: self._cut_to_clipboard())
         self.canvas.bind("<Button-3>", self._show_context_menu)
 
+        if is_dark is not None:
+            self.set_theme(is_dark)
+        else:
+            try:
+                top = parent.winfo_toplevel()
+                if hasattr(top, "theme_var"):
+                    self.set_theme(top.theme_var.get() == "dark")
+            except Exception:
+                pass
+
     @staticmethod
     def _is_arabic(text: str) -> bool:
         if not text:
@@ -122,17 +140,49 @@ class BidiCanvasText(tk.Frame):
     def _on_focus_in(self, _event=None):
         self._is_focused = True
         self._blink_visible = True
-        self.configure(highlightbackground=self.cget("highlightcolor"))
+        self.configure(highlightbackground=getattr(self, "_focus_col", self.cget("highlightcolor")))
         self._start_blink()
         self._redraw()
 
     def _on_focus_out(self, _event=None):
         self._is_focused = False
         self._blink_visible = False
-        self.configure(highlightbackground="#3b4455")
+        self.configure(highlightbackground=getattr(self, "_border_col", "#3b4455"))
         self._stop_blink()
         self._redraw()
         self._trigger_callbacks("FocusOut")
+
+    def set_theme(self, is_dark: bool):
+        if is_dark:
+            self.bg = "#1c2128" if getattr(self, "_deep_bg", False) else "#252b36"
+            self.fg = "#f0f6fc"
+            self.insert_bg = "#58a6ff"
+            self.sel_bg = "#1f6feb"
+            self.sel_fg = "#ffffff"
+            self.placeholder_fg = "#6e7681"
+            self._border_col = "#3b4455"
+            self._focus_col = "#58a6ff"
+            focus_col = "#58a6ff"
+        else:
+            self.bg = "#ffffff"
+            self.fg = "#1f2328"
+            self.insert_bg = "#0969da"
+            self.sel_bg = "#0078d7"
+            self.sel_fg = "#ffffff"
+            self.placeholder_fg = "#6e7781"
+            self._border_col = "#b8c0cc"
+            self._focus_col = "#0969da"
+            focus_col = "#0969da"
+        try:
+            self.configure(
+                bg=self.bg,
+                highlightbackground=focus_col if self._is_focused else self._border_col,
+                highlightcolor=focus_col,
+            )
+            self.canvas.configure(bg=self.bg)
+        except Exception:
+            pass
+        self._redraw()
 
     def _start_blink(self):
         self._stop_blink()
@@ -366,9 +416,22 @@ class BidiCanvasText(tk.Frame):
         self._redraw()
 
     # --- Keyboard interaction ---
+    def _on_space(self, _event=None):
+        self._delete_selection()
+        line = self.lines[self.cur_line]
+        self.lines[self.cur_line] = line[:self.cur_col] + " " + line[self.cur_col:]
+        self.cur_col += 1
+        self.sel_anchor = None
+        self._blink_visible = True
+        self._redraw()
+        self._trigger_callbacks("KeyRelease")
+        return "break"
+
     def _on_key(self, event):
         if not event.char or (len(event.char) == 1 and ord(event.char) < 32):
             return
+        if event.char == " " or (getattr(event, "keysym", "").lower() == "space"):
+            return self._on_space(event)
         # If text is selected, replace it
         self._delete_selection()
         line = self.lines[self.cur_line]
@@ -379,6 +442,7 @@ class BidiCanvasText(tk.Frame):
         self._blink_visible = True
         self._redraw()
         self._trigger_callbacks("KeyRelease")
+        return "break"
 
     def _on_return(self, _event=None):
         if getattr(self, "single_line", False):

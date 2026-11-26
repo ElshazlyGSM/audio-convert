@@ -478,6 +478,11 @@ class SilenceWorkflowMixin:
         is_dark = getattr(self, "theme_var", None) and self.theme_var.get() == "dark"
         bg_col = "#12151a" if is_dark else "#f6f8fa"
         self.silence_list_canvas.configure(bg=bg_col, highlightbackground="#343b47" if is_dark else "#e1e4e8")
+        if hasattr(self, "silence_timeline_canvas"):
+            self.silence_timeline_canvas.configure(
+                bg="#1f242d" if is_dark else "#e8ecf2",
+                highlightbackground="#3d4450" if is_dark else "#d0d7de",
+            )
 
         if not self.silence_analysis_result or not self.silence_analysis_result.get("silences"):
             lbl = ttk.Label(
@@ -566,12 +571,13 @@ class SilenceWorkflowMixin:
             if self.silence_analysis_result
             else float(self.media_duration or 0.0)
         )
+        is_dark = getattr(self, "theme_var", None) and self.theme_var.get() == "dark"
         if tot <= 0:
-            c.create_rectangle(0, 0, w, h, fill="#1f242d", outline="")
+            c.create_rectangle(0, 0, w, h, fill="#1f242d" if is_dark else "#e8ecf2", outline="")
             return
 
         # Base speech background (emerald green)
-        c.create_rectangle(0, 0, w, h, fill="#238636", outline="")
+        c.create_rectangle(0, 0, w, h, fill="#238636" if is_dark else "#2ea043", outline="")
 
         if self.silence_analysis_result:
             for s_item in self.silence_analysis_result.get("silences", []):

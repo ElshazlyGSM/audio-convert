@@ -307,6 +307,7 @@ class MediaPlayer:
             return
         self._events()  # Discard acknowledgements of earlier requests before this one.
         self._waiting_restart = True
+        self._properties.update({"time-pos": None, "seeking": True, "eof-reached": False})
         if self._file_loaded:
             self._command("seek", f"{target:.6f}", "absolute+exact")
         else:

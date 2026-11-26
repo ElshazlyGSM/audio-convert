@@ -86,9 +86,76 @@ def center_window(window, parent=None, min_w=None, min_h=None):
         pass
 
 
+def _resolve_is_dark(parent) -> bool:
+    try:
+        for obj in (parent, parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else None):
+            if obj is not None and hasattr(obj, "theme_var"):
+                return obj.theme_var.get() == "dark"
+            app_ref = getattr(obj, "app", None) if obj is not None else None
+            if app_ref is not None and hasattr(app_ref, "theme_var"):
+                return app_ref.theme_var.get() == "dark"
+    except Exception:
+        pass
+    return True
+
+
+def _dialog_palette(is_dark: bool) -> dict:
+    if is_dark:
+        return {
+            "bg": "#161920",
+            "hdr_bg": "#0d1117",
+            "hdr_border": "#30363d",
+            "fg": "#f0f6fc",
+            "body_fg": "#c9d1d9",
+            "box_bg": "#1c2128",
+            "entry_bg": "#0d1117",
+            "entry_fg": "#ffffff",
+            "entry_border": "#30363d",
+            "placeholder_fg": "#6e7681",
+            "cancel_bg": "#21262d",
+            "cancel_fg": "#c9d1d9",
+            "cancel_active": "#30363d",
+            "cancel_active_fg": "#ffffff",
+            "accent_info": "#58a6ff",
+            "accent_warn": "#d29922",
+            "accent_err": "#f85149",
+            "accent_ok": "#3fb950",
+        }
+    return {
+        "bg": "#f5f6f8",
+        "hdr_bg": "#e8ecf2",
+        "hdr_border": "#d0d7de",
+        "fg": "#1f2328",
+        "body_fg": "#24292f",
+        "box_bg": "#ffffff",
+        "entry_bg": "#ffffff",
+        "entry_fg": "#1f2328",
+        "entry_border": "#b8c0cc",
+        "placeholder_fg": "#6e7781",
+        "cancel_bg": "#e4e8ee",
+        "cancel_fg": "#1f2328",
+        "cancel_active": "#d0d7de",
+        "cancel_active_fg": "#1f2328",
+        "accent_info": "#0969da",
+        "accent_warn": "#9a6700",
+        "accent_err": "#cf222e",
+        "accent_ok": "#1a7f37",
+    }
+
+
+def _apply_dwm_now(win, parent, top_parent, is_dark: bool):
+    for obj in (parent, top_parent, getattr(parent, "app", None)):
+        if obj is not None and hasattr(obj, "_set_window_immersive_dark_mode"):
+            try:
+                obj._set_window_immersive_dark_mode(win, is_dark)
+                return
+            except Exception:
+                pass
+
+
 class ModernPromptDialog(tk.Toplevel):
     """
-    A full DaVinci dark-mode modal input prompt with Arabic RTL support (BidiCanvasText).
+    A full DaVinci themed modal input prompt with Arabic RTL support (BidiCanvasText).
     """
 
     def __init__(
@@ -105,17 +172,20 @@ class ModernPromptDialog(tk.Toplevel):
     ):
         top_parent = parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else parent
         super().__init__(top_parent)
+        self.withdraw()
         self.parent = top_parent
         self.is_ar = is_ar
+        self.is_dark = _resolve_is_dark(parent)
+        self._pal = _dialog_palette(self.is_dark)
         self.result: Optional[str] = None
 
         self.title(f"{icon} {title}")
         self.geometry(f"{width}x{height}")
         self.minsize(440, 200)
-        self.configure(bg="#161920")
+        self.configure(bg=self._pal["bg"])
         self.transient(top_parent)
 
-        # Immersive dark mode title bar
+        # Immersive theme & title bar
         if hasattr(parent, "_apply_theme_to_toplevel"):
             parent._apply_theme_to_toplevel(self)
         elif top_parent and hasattr(top_parent, "_apply_theme_to_toplevel"):
@@ -125,6 +195,8 @@ class ModernPromptDialog(tk.Toplevel):
 
         # Center on parent window
         center_window(self, parent=top_parent, min_w=width, min_h=height)
+        self.deiconify()
+        _apply_dwm_now(self, parent, top_parent, self.is_dark)
 
         self.protocol("WM_DELETE_WINDOW", self._on_cancel)
         self.bind("<Escape>", lambda _e: self._on_cancel())
@@ -135,29 +207,30 @@ class ModernPromptDialog(tk.Toplevel):
         self.wait_window(self)
 
     def _build_ui(self, title, prompt, initial_value, placeholder, icon):
+        p = self._pal
         # Header banner
-        hdr = tk.Frame(self, bg="#0d1117", padx=16, pady=10, highlightthickness=1, highlightbackground="#30363d")
+        hdr = tk.Frame(self, bg=p["hdr_bg"], padx=16, pady=10, highlightthickness=1, highlightbackground=p["hdr_border"])
         hdr.pack(fill="x")
 
         lbl_t = tk.Label(
             hdr,
             text=f"{icon}  {title}",
             font=("Segoe UI", 11, "bold"),
-            bg="#0d1117",
-            fg="#58a6ff",
+            bg=p["hdr_bg"],
+            fg=p["accent_info"],
         )
         lbl_t.pack(anchor="e" if self.is_ar else "w")
 
         # Body container
-        body = tk.Frame(self, bg="#161920", padx=18, pady=12)
+        body = tk.Frame(self, bg=p["bg"], padx=18, pady=12)
         body.pack(fill="both", expand=True)
 
         lbl_p = tk.Label(
             body,
             text=prompt,
             font=("Segoe UI", 9),
-            bg="#161920",
-            fg="#c9d1d9",
+            bg=p["bg"],
+            fg=p["body_fg"],
         )
         lbl_p.pack(anchor="e" if self.is_ar else "w", pady=(0, 6))
 
@@ -167,17 +240,17 @@ class ModernPromptDialog(tk.Toplevel):
             height=1,
             single_line=True,
             placeholder=placeholder or prompt,
-            placeholder_fg="#6e7681",
-            bg="#0d1117",
-            fg="#ffffff",
-            insertbackground="#58a6ff",
-            selectbackground="#1f6feb",
+            placeholder_fg=p["placeholder_fg"],
+            bg=p["entry_bg"],
+            fg=p["entry_fg"],
+            insertbackground=p["accent_info"],
+            selectbackground="#1f6feb" if self.is_dark else "#0078d7",
             selectforeground="#ffffff",
             relief="solid",
             bd=1,
             highlightthickness=1,
-            highlightbackground="#30363d",
-            highlightcolor="#58a6ff",
+            highlightbackground=p["entry_border"],
+            highlightcolor=p["accent_info"],
             font=("Segoe UI", 10),
             padx=8,
             pady=5,
@@ -197,7 +270,7 @@ class ModernPromptDialog(tk.Toplevel):
         self.bind("<Return>", lambda _e: self._on_confirm())
 
         # Action Buttons footer
-        btn_bar = tk.Frame(body, bg="#161920")
+        btn_bar = tk.Frame(body, bg=p["bg"])
         btn_bar.pack(fill="x", side="bottom")
 
         btn_ok = tk.Button(
@@ -220,10 +293,10 @@ class ModernPromptDialog(tk.Toplevel):
             btn_bar,
             text="✕ " + ("إلغاء" if self.is_ar else "Cancel"),
             command=self._on_cancel,
-            bg="#21262d",
-            fg="#c9d1d9",
-            activebackground="#30363d",
-            activeforeground="#ffffff",
+            bg=p["cancel_bg"],
+            fg=p["cancel_fg"],
+            activebackground=p["cancel_active"],
+            activeforeground=p["cancel_active_fg"],
             font=("Segoe UI", 9),
             relief="flat",
             padx=12,
@@ -244,9 +317,9 @@ class ModernPromptDialog(tk.Toplevel):
 
 class ModernConfirmDialog(tk.Toplevel):
     """
-    A full DaVinci dark-mode modal confirmation dialog (replaces messagebox.askyesno).
-    Features immersive dark title bar, professional RTL/BiDi Arabic typography,
-    and distinct Danger/Primary styling with rounded-feel buttons.
+    A full DaVinci themed modal confirmation dialog (replaces messagebox.askyesno).
+    Features immersive title bar, professional RTL/BiDi Arabic typography,
+    and distinct Danger/Primary styling.
     """
 
     def __init__(
@@ -264,12 +337,15 @@ class ModernConfirmDialog(tk.Toplevel):
     ):
         top_parent = parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else parent
         super().__init__(top_parent)
+        self.withdraw()
         self.parent = top_parent
         self.is_ar = is_ar
+        self.is_dark = _resolve_is_dark(parent)
+        self._pal = _dialog_palette(self.is_dark)
         self.result: bool = False
 
         self.title(f"{icon} {title}")
-        self.configure(bg="#161920")
+        self.configure(bg=self._pal["bg"])
         self.transient(top_parent)
 
         if hasattr(parent, "_apply_theme_to_toplevel"):
@@ -291,6 +367,8 @@ class ModernConfirmDialog(tk.Toplevel):
         self.geometry(f"{req_w}x{req_h}")
         self.minsize(440, 200)
         center_window(self, parent=top_parent, min_w=req_w, min_h=req_h)
+        self.deiconify()
+        _apply_dwm_now(self, parent, top_parent, self.is_dark)
 
         self.protocol("WM_DELETE_WINDOW", self._on_cancel)
         self.bind("<Escape>", lambda _e: self._on_cancel())
@@ -300,24 +378,25 @@ class ModernConfirmDialog(tk.Toplevel):
         self.wait_window(self)
 
     def _build_ui(self, title, message, confirm_text, cancel_text, is_danger, icon):
-        hdr_fg = "#f85149" if is_danger else "#58a6ff"
-        hdr = tk.Frame(self, bg="#0d1117", padx=18, pady=10, highlightthickness=1, highlightbackground="#30363d")
+        p = self._pal
+        hdr_fg = p["accent_err"] if is_danger else p["accent_info"]
+        hdr = tk.Frame(self, bg=p["hdr_bg"], padx=18, pady=10, highlightthickness=1, highlightbackground=p["hdr_border"])
         hdr.pack(fill="x")
 
         lbl_t = tk.Label(
             hdr,
             text=f"{icon}  {title}",
             font=("Segoe UI", 11, "bold"),
-            bg="#0d1117",
+            bg=p["hdr_bg"],
             fg=hdr_fg,
         )
         lbl_t.pack(anchor="e" if self.is_ar else "w")
 
-        body = tk.Frame(self, bg="#161920", padx=22, pady=16)
+        body = tk.Frame(self, bg=p["bg"], padx=22, pady=16)
         body.pack(fill="both", expand=True)
 
         # 1. ALWAYS PACK ACTION BUTTONS TO THE BOTTOM FIRST SO THEY CAN NEVER BE CLIPPED!
-        btn_bar = tk.Frame(body, bg="#161920")
+        btn_bar = tk.Frame(body, bg=p["bg"])
         btn_bar.pack(fill="x", side="bottom", pady=(14, 0))
 
         if confirm_text is None:
@@ -345,10 +424,10 @@ class ModernConfirmDialog(tk.Toplevel):
             btn_bar,
             text=f"✕ {cancel_text}",
             command=self._on_cancel,
-            bg="#21262d",
-            fg="#c9d1d9",
-            activebackground="#30363d",
-            activeforeground="#ffffff",
+            bg=p["cancel_bg"],
+            fg=p["cancel_fg"],
+            activebackground=p["cancel_active"],
+            activeforeground=p["cancel_active_fg"],
             font=("Segoe UI", 9),
             relief="flat",
             padx=16,
@@ -359,7 +438,7 @@ class ModernConfirmDialog(tk.Toplevel):
         btn_cancel.focus_set()
 
         # 2. PACK MESSAGE IN REMAINING SPACE
-        msg_frame = tk.Frame(body, bg="#161920")
+        msg_frame = tk.Frame(body, bg=p["bg"])
         msg_frame.pack(fill="both", expand=True)
 
         lines = str(message).splitlines()
@@ -367,8 +446,8 @@ class ModernConfirmDialog(tk.Toplevel):
             txt_box = tk.Text(
                 msg_frame,
                 font=("Segoe UI", 10),
-                bg="#1c2128",
-                fg="#f0f6fc",
+                bg=p["box_bg"],
+                fg=p["fg"],
                 wrap="word",
                 height=min(12, max(6, len(lines))),
                 relief="flat",
@@ -383,8 +462,8 @@ class ModernConfirmDialog(tk.Toplevel):
                 msg_frame,
                 text=message,
                 font=("Segoe UI", 10),
-                bg="#161920",
-                fg="#f0f6fc",
+                bg=p["bg"],
+                fg=p["fg"],
                 justify="right" if self.is_ar else "left",
                 wraplength=480,
             )
@@ -499,7 +578,7 @@ def ask_modern_string(parent, title: str, prompt: str, initial_value: str = "", 
 
 class ModernInfoDialog(tk.Toplevel):
     """
-    A full DaVinci dark-mode information/alert modal dialog (replaces messagebox.showinfo, showwarning, showerror).
+    A full DaVinci themed information/alert modal dialog (replaces messagebox.showinfo, showwarning, showerror).
     """
 
     def __init__(
@@ -516,12 +595,15 @@ class ModernInfoDialog(tk.Toplevel):
     ):
         top_parent = parent.winfo_toplevel() if (parent and hasattr(parent, "winfo_toplevel")) else parent
         super().__init__(top_parent)
+        self.withdraw()
         self.parent = top_parent
         self.is_ar = is_ar
+        self.is_dark = _resolve_is_dark(parent)
+        self._pal = _dialog_palette(self.is_dark)
         self.mode = mode
 
         self.title(f"{icon} {title}")
-        self.configure(bg="#161920")
+        self.configure(bg=self._pal["bg"])
         self.transient(top_parent)
 
         if hasattr(parent, "_apply_theme_to_toplevel"):
@@ -542,6 +624,8 @@ class ModernInfoDialog(tk.Toplevel):
         self.geometry(f"{req_w}x{req_h}")
         self.minsize(440, 180)
         center_window(self, parent=top_parent, min_w=req_w, min_h=req_h)
+        self.deiconify()
+        _apply_dwm_now(self, parent, top_parent, self.is_dark)
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Escape>", lambda _e: self._on_close())
@@ -552,40 +636,41 @@ class ModernInfoDialog(tk.Toplevel):
         self.wait_window(self)
 
     def _build_ui(self, title, message, button_text, icon, mode):
+        p = self._pal
         if mode == "success":
-            hdr_fg = "#3fb950"
+            hdr_fg = p["accent_ok"]
             btn_bg = "#238636"
             btn_active = "#2ea043"
         elif mode == "error":
-            hdr_fg = "#f85149"
+            hdr_fg = p["accent_err"]
             btn_bg = "#da3633"
             btn_active = "#f85149"
         elif mode == "warning":
-            hdr_fg = "#d29922"
+            hdr_fg = p["accent_warn"]
             btn_bg = "#1f6feb"
             btn_active = "#388bfd"
         else:
-            hdr_fg = "#58a6ff"
+            hdr_fg = p["accent_info"]
             btn_bg = "#1f6feb"
             btn_active = "#388bfd"
 
-        hdr = tk.Frame(self, bg="#0d1117", padx=18, pady=10, highlightthickness=1, highlightbackground="#30363d")
+        hdr = tk.Frame(self, bg=p["hdr_bg"], padx=18, pady=10, highlightthickness=1, highlightbackground=p["hdr_border"])
         hdr.pack(fill="x")
 
         lbl_t = tk.Label(
             hdr,
             text=f"{icon}  {title}",
             font=("Segoe UI", 11, "bold"),
-            bg="#0d1117",
+            bg=p["hdr_bg"],
             fg=hdr_fg,
         )
         lbl_t.pack(anchor="e" if self.is_ar else "w")
 
-        body = tk.Frame(self, bg="#161920", padx=22, pady=16)
+        body = tk.Frame(self, bg=p["bg"], padx=22, pady=16)
         body.pack(fill="both", expand=True)
 
         # 1. ALWAYS PACK ACTION BUTTON FIRST TO BOTTOM!
-        btn_bar = tk.Frame(body, bg="#161920")
+        btn_bar = tk.Frame(body, bg=p["bg"])
         btn_bar.pack(fill="x", side="bottom", pady=(14, 0))
 
         if button_text is None:
@@ -609,7 +694,7 @@ class ModernInfoDialog(tk.Toplevel):
         btn_ok.focus_set()
 
         # 2. PACK MESSAGE CONTAINER IN REMAINING SPACE
-        msg_frame = tk.Frame(body, bg="#161920")
+        msg_frame = tk.Frame(body, bg=p["bg"])
         msg_frame.pack(fill="both", expand=True)
 
         lines = str(message).splitlines()
@@ -617,8 +702,8 @@ class ModernInfoDialog(tk.Toplevel):
             txt_box = tk.Text(
                 msg_frame,
                 font=("Segoe UI", 10),
-                bg="#1c2128",
-                fg="#f0f6fc",
+                bg=p["box_bg"],
+                fg=p["fg"],
                 wrap="word",
                 height=min(12, max(6, len(lines))),
                 relief="flat",
@@ -633,8 +718,8 @@ class ModernInfoDialog(tk.Toplevel):
                 msg_frame,
                 text=message,
                 font=("Segoe UI", 10),
-                bg="#161920",
-                fg="#f0f6fc",
+                bg=p["bg"],
+                fg=p["fg"],
                 justify="right" if self.is_ar else "left",
                 wraplength=480,
             )

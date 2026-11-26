@@ -6,6 +6,8 @@ Developer: ahmed elshazly | Elshazly.gsm@gmail.com
 """
 
 import copy
+import hashlib
+import os
 import subprocess
 import threading
 import time
@@ -210,16 +212,32 @@ class NLEProjectState:
         if not self.clips:
             return 0.0
 
+        def _sync_sub_clips(subs: List[Dict[str, Any]]) -> float:
+            tot = 0.0
+            for sc in subs:
+                s0 = max(0.0, float(sc.get("src_start", 0.0)))
+                s1 = max(s0 + 0.01, float(sc.get("src_end", s0 + 0.01)))
+                spd = max(0.25, min(4.0, float(sc.get("speed", 1.0) or 1.0)))
+                d = (s1 - s0) / spd
+                sc["tl_dur"] = round(d, 3)
+                tot += d
+            return tot
+
         if pack_gaps:
             cur_t = 0.0
             for idx, c in enumerate(self.clips):
-                s0 = max(0.0, float(c.get("src_start", 0.0)))
-                s1 = max(s0 + 0.08, float(c.get("src_end", max(1.0, self.source_duration))))
-                spd = max(0.25, min(4.0, float(c.get("speed", 1.0) or 1.0)))
-                c["src_start"] = round(s0, 3)
-                c["src_end"] = round(s1, 3)
-                c["speed"] = round(spd, 2)
-                tl_dur = (s1 - s0) / spd
+                if c.get("sub_clips"):
+                    tl_dur = _sync_sub_clips(c["sub_clips"])
+                    c["src_start"] = round(float(c["sub_clips"][0]["src_start"]), 3)
+                    c["src_end"] = round(float(c["sub_clips"][-1]["src_end"]), 3)
+                else:
+                    s0 = max(0.0, float(c.get("src_start", 0.0)))
+                    s1 = max(s0 + 0.08, float(c.get("src_end", max(1.0, self.source_duration))))
+                    spd = max(0.25, min(4.0, float(c.get("speed", 1.0) or 1.0)))
+                    c["src_start"] = round(s0, 3)
+                    c["src_end"] = round(s1, 3)
+                    c["speed"] = round(spd, 2)
+                    tl_dur = (s1 - s0) / spd
                 c["tl_start"] = round(cur_t, 3)
                 c["tl_dur"] = round(tl_dur, 3)
                 c["tl_end"] = round(cur_t + tl_dur, 3)
@@ -231,10 +249,7 @@ class NLEProjectState:
         fallback_t = 0.0
         for c in self.clips:
             if c.get("sub_clips"):
-                tl_dur = sum(
-                    float(sc.get("tl_dur", (float(sc["src_end"]) - float(sc["src_start"])) / max(0.25, float(sc.get("speed", 1.0)))))
-                    for sc in c["sub_clips"]
-                )
+                tl_dur = _sync_sub_clips(c["sub_clips"])
             else:
                 s0 = max(0.0, float(c.get("src_start", 0.0)))
                 s1 = max(s0 + 0.08, float(c.get("src_end", max(1.0, self.source_duration))))
@@ -249,10 +264,7 @@ class NLEProjectState:
         prev_end = 0.0
         for idx, c in enumerate(self.clips):
             if c.get("sub_clips"):
-                tl_dur = sum(
-                    float(sc.get("tl_dur", (float(sc["src_end"]) - float(sc["src_start"])) / max(0.25, float(sc.get("speed", 1.0)))))
-                    for sc in c["sub_clips"]
-                )
+                tl_dur = _sync_sub_clips(c["sub_clips"])
                 c["src_start"] = round(float(c["sub_clips"][0]["src_start"]), 3)
                 c["src_end"] = round(float(c["sub_clips"][-1]["src_end"]), 3)
             else:
@@ -400,22 +412,42 @@ class NLEProjectState:
     def source_to_timeline(self, src_sec: float, preferred_clip_idx: Optional[int] = None) -> Tuple[int, float]:
         """
         Maps a source timestamp back to (clip_idx, tl_sec), preferring preferred_clip_idx if still inside it.
+        Accurately maps compound clips with sub_clips.
         """
         if not self.clips:
             return 0, max(0.0, float(src_sec))
         s = max(0.0, float(src_sec))
 
+        def _map_clip_src(c, s_val):
+            sub_clips = c.get("sub_clips")
+            if sub_clips:
+                cur_off = 0.0
+                for sc in sub_clips:
+                    sc_s0 = float(sc["src_start"])
+                    sc_s1 = float(sc["src_end"])
+                    sc_spd = max(0.25, float(sc.get("speed", 1.0)))
+                    sc_dur = float(sc.get("tl_dur", (sc_s1 - sc_s0) / sc_spd))
+                    if sc_s0 - 0.05 <= s_val <= sc_s1 + 0.05:
+                        return float(c["tl_start"]) + cur_off + max(0.0, min(sc_dur, (s_val - sc_s0) / sc_spd))
+                    cur_off += sc_dur
+                return None
+            else:
+                s0 = float(c["src_start"])
+                s1 = float(c["src_end"])
+                if s0 - 0.05 <= s_val <= s1 + 0.05:
+                    spd = max(0.25, float(c.get("speed", 1.0)))
+                    return float(c["tl_start"]) + max(0.0, min(float(c.get("tl_dur", (s1 - s0) / spd)), (s_val - s0) / spd))
+                return None
+
         if preferred_clip_idx is not None and 0 <= preferred_clip_idx < len(self.clips):
-            c = self.clips[preferred_clip_idx]
-            if c["src_start"] - 0.05 <= s <= c["src_end"] + 0.05:
-                spd = max(0.25, float(c.get("speed", 1.0)))
-                tl_t = c["tl_start"] + max(0.0, s - c["src_start"]) / spd
-                return preferred_clip_idx, min(c["tl_end"], tl_t)
+            mapped_t = _map_clip_src(self.clips[preferred_clip_idx], s)
+            if mapped_t is not None:
+                return preferred_clip_idx, min(float(self.clips[preferred_clip_idx]["tl_end"]), mapped_t)
 
         for idx, c in enumerate(self.clips):
-            if c["src_start"] <= s <= c["src_end"]:
-                spd = max(0.25, float(c.get("speed", 1.0)))
-                return idx, c["tl_start"] + (s - c["src_start"]) / spd
+            mapped_t = _map_clip_src(c, s)
+            if mapped_t is not None:
+                return idx, min(float(c["tl_end"]), mapped_t)
 
         return 0, float(self.clips[0].get("tl_start", 0.0))
 
@@ -481,7 +513,8 @@ class NLEProjectState:
     def split_clip_at(self, tl_sec: float, min_clip_dur: float = 0.12) -> Optional[int]:
         """
         Splits the V1 clip under tl_sec into two independent clips (DaVinci Razor/Blade tool).
-        Supports frame-accurate splitting when zoomed in, preserving exact timeline positions and gaps.
+        Supports both regular clips and merged compound clips (with sub_clips), preserving
+        exact timeline positions, sub-clip integrity, and gaps.
         """
         if not self.clips:
             return None
@@ -489,6 +522,99 @@ class NLEProjectState:
         idx, c, src_split = self.timeline_to_source(tl_sec)
         if c is None:
             return None
+
+        parent = self.clips[idx]
+        if parent.get("sub_clips"):
+            parent_tl_start = float(parent["tl_start"])
+            parent_tl_end = float(parent["tl_end"])
+            local_t = float(tl_sec) - parent_tl_start
+            if local_t < min_clip_dur or (parent_tl_end - float(tl_sec)) < min_clip_dur:
+                return None
+
+            sub_clips = parent["sub_clips"]
+            left_subs: List[Dict[str, Any]] = []
+            right_subs: List[Dict[str, Any]] = []
+            cur_off = 0.0
+            split_done = False
+
+            for sc in sub_clips:
+                sc_spd = max(0.25, float(sc.get("speed", 1.0)))
+                sc_dur = float(sc.get("tl_dur", (float(sc["src_end"]) - float(sc["src_start"])) / sc_spd))
+                if split_done:
+                    right_subs.append(copy.deepcopy(sc))
+                elif local_t <= cur_off + min_clip_dur:
+                    right_subs.append(copy.deepcopy(sc))
+                    split_done = True
+                elif local_t >= cur_off + sc_dur - min_clip_dur:
+                    left_subs.append(copy.deepcopy(sc))
+                    if local_t <= cur_off + sc_dur:
+                        split_done = True
+                else:
+                    sub_local = local_t - cur_off
+                    sub_src_split = float(sc["src_start"]) + sub_local * sc_spd
+                    sub_src_split = max(float(sc["src_start"]), min(float(sc["src_end"]), sub_src_split))
+                    l_sc = copy.deepcopy(sc)
+                    r_sc = copy.deepcopy(sc)
+                    r_sc["id"] = self.next_id("clip")
+                    l_sc["src_end"] = round(sub_src_split, 3)
+                    l_sc["tl_dur"] = round(sub_local, 3)
+                    r_sc["src_start"] = round(sub_src_split, 3)
+                    r_sc["tl_dur"] = round(max(0.01, sc_dur - sub_local), 3)
+                    left_subs.append(l_sc)
+                    right_subs.append(r_sc)
+                    split_done = True
+                cur_off += sc_dur
+
+            if not left_subs or not right_subs:
+                return None
+
+            self.push_undo()
+            base_name = parent.get("name", "Clip").split(" #")[0]
+            if base_name.startswith("🔗"):
+                base_name = "Clip"
+
+            def _build_part(subs: List[Dict[str, Any]], tl_s: float, part_num: int) -> Dict[str, Any]:
+                if len(subs) == 1:
+                    part = copy.deepcopy(subs[0])
+                    part.pop("sub_clips", None)
+                    part.pop("is_compound", None)
+                    part["id"] = parent["id"] if part_num == 1 else self.next_id("clip")
+                    p_spd = max(0.25, float(part.get("speed", 1.0)))
+                    p_dur = (float(part["src_end"]) - float(part["src_start"])) / p_spd
+                    part["tl_start"] = round(tl_s, 3)
+                    part["tl_dur"] = round(p_dur, 3)
+                    part["tl_end"] = round(tl_s + p_dur, 3)
+                    part["name"] = f"{base_name} #{idx + part_num}"
+                    part.pop("custom_name", None)
+                    return part
+                part = copy.deepcopy(parent)
+                part["id"] = parent["id"] if part_num == 1 else self.next_id("compound")
+                part["sub_clips"] = subs
+                part["is_compound"] = True
+                p_dur = sum(
+                    float(s.get("tl_dur", (float(s["src_end"]) - float(s["src_start"])) / max(0.25, float(s.get("speed", 1.0)))))
+                    for s in subs
+                )
+                part["tl_start"] = round(tl_s, 3)
+                part["tl_dur"] = round(p_dur, 3)
+                part["tl_end"] = round(tl_s + p_dur, 3)
+                part["src_start"] = subs[0]["src_start"]
+                part["src_end"] = subs[-1]["src_end"]
+                part["name"] = f"{base_name} #{idx + part_num}"
+                part.pop("custom_name", None)
+                return part
+
+            left_clip = _build_part(left_subs, parent_tl_start, 1)
+            right_clip = _build_part(right_subs, float(left_clip["tl_end"]), 2)
+            self.clips[idx : idx + 1] = [left_clip, right_clip]
+            for i, cl in enumerate(self.clips):
+                if cl.get("custom_name"):
+                    continue
+                b = cl.get("name", "Clip").split(" #")[0]
+                if len(self.clips) > 1 and not b.startswith("🔇") and not b.startswith("🔗"):
+                    cl["name"] = f"{b} #{i + 1}"
+            self.recompute_timeline(pack_gaps=False)
+            return idx + 1
 
         spd = max(0.25, float(c.get("speed", 1.0)))
         left_dur = (src_split - c["src_start"]) / spd
@@ -512,8 +638,12 @@ class NLEProjectState:
             c["audio_tl_dur"] = round(left_dur, 3)
         c["name"] = f"{base_name} #{idx + 1}"
         right_clip["name"] = f"{base_name} #{idx + 2}"
+        c.pop("custom_name", None)
+        right_clip.pop("custom_name", None)
         self.clips.insert(idx + 1, right_clip)
         for i, cl in enumerate(self.clips):
+            if cl.get("custom_name"):
+                continue
             b = cl.get("name", "Clip").split(" #")[0]
             if len(self.clips) > 1 and not b.startswith("🔇"):
                 cl["name"] = f"{b} #{i + 1}"
@@ -628,7 +758,10 @@ class NLEProjectState:
         self.recompute_timeline(pack_gaps=False)
 
         # Renumber clip names
+        c1.pop("custom_name", None)
         for i, cl in enumerate(self.clips):
+            if cl.get("custom_name"):
+                continue
             b = cl.get("name", "Clip").split(" #")[0]
             if len(self.clips) > 1 and not b.startswith("🔇"):
                 cl["name"] = f"{b} #{i + 1}"
@@ -678,6 +811,7 @@ class NLEProjectState:
         dup["id"] = self.next_id("clip")
         b = dup.get("name", "Clip").split(" #")[0]
         dup["name"] = f"{b} (Copy)"
+        dup.pop("custom_name", None)
         dup_dur = float(orig.get("tl_dur", 1.0))
         dup["tl_start"] = round(float(orig.get("tl_end", 0.0)), 3)
         for j in range(clip_idx + 1, len(self.clips)):
@@ -743,6 +877,7 @@ class NLEProjectState:
             merged["tl_end"] = round(float(merged["tl_start"]) + tot_dur, 3)
             base_name = clips_to_merge[0].get("name", "Clip").split(" #")[0]
             merged["name"] = f"{base_name} #{first_idx + 1}"
+            merged.pop("custom_name", None)
             self.clips[first_idx : last_idx + 1] = [merged]
         else:
             # Compound Clip Join
@@ -766,9 +901,12 @@ class NLEProjectState:
             merged["src_start"] = sub_clips[0]["src_start"]
             merged["src_end"] = sub_clips[-1]["src_end"]
             merged["name"] = f"🔗 مقطع مدمج ({len(sub_clips)} أجزاء)"
+            merged.pop("custom_name", None)
             self.clips[first_idx : last_idx + 1] = [merged]
 
         for i, cl in enumerate(self.clips):
+            if cl.get("custom_name"):
+                continue
             if not cl.get("sub_clips") and not str(cl.get("name", "")).startswith("🔗"):
                 b = cl.get("name", "Clip").split(" #")[0]
                 if len(self.clips) > 1 and not b.startswith("🔇"):
@@ -815,11 +953,13 @@ class NLEProjectState:
         remove_silences: bool = True,
         min_piece_sec: float = 0.10,
         is_ar: bool = True,
+        merge_result: bool = True,
     ) -> int:
         """
         Applies detected speech keep_intervals directly onto the live V1/A1 clips!
-        - If remove_silences=True: keeps only speech segments (packed back-to-back if self.ripple_mode
-          is True, or separated by real timeline gaps if self.ripple_mode is False!).
+        - If remove_silences=True and merge_result=True: cuts silences and unites/merges the resulting
+          speech pieces into a single continuous unified clip (no cuts/fragments on timeline!).
+        - If remove_silences=True and merge_result=False: keeps speech segments as separate clips.
         - If remove_silences=False: splits clips at silence boundaries and marks silent parts as muted
           clips so the user can review, drag, unmute, or delete them individually!
         Returns number of resulting clips (or 0 if no change).
@@ -834,12 +974,37 @@ class NLEProjectState:
         if not clean_keep:
             return 0
 
+        first_base = self.clips[0].get("name", "Clip").split(" #")[0] if self.clips else "Clip"
+        if first_base.startswith("🔇") or first_base.startswith("🔗"):
+            first_base = "Clip"
+
+        flat_clips: List[Dict[str, Any]] = []
+        for c in self.clips:
+            if c.get("sub_clips"):
+                cur_tl = float(c.get("tl_start", 0.0))
+                for sc in c["sub_clips"]:
+                    leaf = copy.deepcopy(sc)
+                    leaf.pop("sub_clips", None)
+                    leaf.pop("is_compound", None)
+                    leaf_spd = max(0.25, float(leaf.get("speed", 1.0)))
+                    leaf_dur = float(leaf.get("tl_dur", (float(leaf["src_end"]) - float(leaf["src_start"])) / leaf_spd))
+                    leaf["tl_start"] = round(cur_tl, 3)
+                    leaf["tl_dur"] = round(leaf_dur, 3)
+                    leaf["tl_end"] = round(cur_tl + leaf_dur, 3)
+                    flat_clips.append(leaf)
+                    cur_tl += leaf_dur
+            else:
+                leaf = copy.deepcopy(c)
+                leaf.pop("sub_clips", None)
+                leaf.pop("is_compound", None)
+                flat_clips.append(leaf)
+
         new_clips: List[Dict[str, Any]] = []
         cur_packed_tl = 0.0
         speech_num = 1
         sil_label = "🔇 صمت" if is_ar else "🔇 Silence"
 
-        for c in self.clips:
+        for c in flat_clips:
             cs0 = float(c["src_start"])
             cs1 = float(c["src_end"])
             spd = max(0.25, float(c.get("speed", 1.0)))
@@ -850,6 +1015,10 @@ class NLEProjectState:
 
             if remove_silences:
                 for ks, ke in clean_keep:
+                    if ke <= cs0:
+                        continue
+                    if ks >= cs1:
+                        break
                     ov_s = max(cs0, ks)
                     ov_e = min(cs1, ke)
                     if (ov_e - ov_s) / spd >= min_piece_sec:
@@ -863,7 +1032,10 @@ class NLEProjectState:
                             cur_packed_tl += sub_dur
                         else:
                             sub["tl_start"] = round(orig_tl_s + (ov_s - cs0) / spd, 3)
+                        sub["tl_dur"] = round(sub_dur, 3)
+                        sub["tl_end"] = round(sub["tl_start"] + sub_dur, 3)
                         sub["name"] = f"{base_name} #{speech_num}"
+                        sub.pop("custom_name", None)
                         speech_num += 1
                         new_clips.append(sub)
             else:
@@ -877,41 +1049,78 @@ class NLEProjectState:
                     ov_e = min(cs1, ke)
                     # Preceding silence piece inside this clip
                     if (ov_s - cursor_src) / spd >= min_piece_sec:
+                        sil_dur = (ov_s - cursor_src) / spd
                         sil_c = copy.deepcopy(c)
                         sil_c["id"] = self.next_id("clip")
                         sil_c["src_start"] = round(cursor_src, 3)
                         sil_c["src_end"] = round(ov_s, 3)
                         sil_c["tl_start"] = round(orig_tl_s + (cursor_src - cs0) / spd, 3)
+                        sil_c["tl_dur"] = round(sil_dur, 3)
+                        sil_c["tl_end"] = round(sil_c["tl_start"] + sil_dur, 3)
                         sil_c["muted"] = True
                         sil_c["name"] = sil_label
+                        sil_c.pop("custom_name", None)
                         new_clips.append(sil_c)
                     # Speech piece
                     if (ov_e - ov_s) / spd >= min_piece_sec:
+                        sp_dur = (ov_e - ov_s) / spd
                         sp_c = copy.deepcopy(c)
                         sp_c["id"] = self.next_id("clip")
                         sp_c["src_start"] = round(ov_s, 3)
                         sp_c["src_end"] = round(ov_e, 3)
                         sp_c["tl_start"] = round(orig_tl_s + (ov_s - cs0) / spd, 3)
+                        sp_c["tl_dur"] = round(sp_dur, 3)
+                        sp_c["tl_end"] = round(sp_c["tl_start"] + sp_dur, 3)
                         sp_c["name"] = f"{base_name} #{speech_num}"
+                        sp_c.pop("custom_name", None)
                         speech_num += 1
                         new_clips.append(sp_c)
                     cursor_src = max(cursor_src, ov_e)
                 # Trailing silence piece inside this clip
                 if (cs1 - cursor_src) / spd >= min_piece_sec:
+                    trail_dur = (cs1 - cursor_src) / spd
                     sil_c = copy.deepcopy(c)
                     sil_c["id"] = self.next_id("clip")
                     sil_c["src_start"] = round(cursor_src, 3)
                     sil_c["src_end"] = round(cs1, 3)
                     sil_c["tl_start"] = round(orig_tl_s + (cursor_src - cs0) / spd, 3)
+                    sil_c["tl_dur"] = round(trail_dur, 3)
+                    sil_c["tl_end"] = round(sil_c["tl_start"] + trail_dur, 3)
                     sil_c["muted"] = True
                     sil_c["name"] = sil_label
+                    sil_c.pop("custom_name", None)
                     new_clips.append(sil_c)
 
         if not new_clips:
             return 0
 
         self.push_undo()
-        self.clips = new_clips
+        if remove_silences and merge_result and len(new_clips) > 1:
+            sub_clips = []
+            for c in new_clips:
+                if c.get("sub_clips"):
+                    sub_clips.extend(copy.deepcopy(c["sub_clips"]))
+                else:
+                    sub_clips.append(copy.deepcopy(c))
+            merged = copy.deepcopy(new_clips[0])
+            merged["id"] = self.next_id("compound")
+            merged["sub_clips"] = sub_clips
+            merged["is_compound"] = True
+            tot_dur = sum(
+                float(sc.get("tl_dur", (float(sc["src_end"]) - float(sc["src_start"])) / max(0.25, float(sc.get("speed", 1.0)))))
+                for sc in sub_clips
+            )
+            merged["tl_dur"] = round(tot_dur, 3)
+            merged["tl_start"] = 0.0
+            merged["tl_end"] = round(tot_dur, 3)
+            merged["src_start"] = sub_clips[0]["src_start"]
+            merged["src_end"] = sub_clips[-1]["src_end"]
+            clip_title = f"{first_base} (بدون سكتات)" if is_ar else f"{first_base} (No Silences)"
+            merged["name"] = clip_title
+            merged.pop("custom_name", None)
+            self.clips = [merged]
+        else:
+            self.clips = new_clips
         self.recompute_timeline(pack_gaps=bool(remove_silences and self.ripple_mode))
         return len(self.clips)
 
@@ -1346,6 +1555,18 @@ def _process_audio_samples(samples: np.ndarray, num_buckets: Optional[int] = Non
     return WaveformPeaks(out_list, duration=actual_dur)
 
 
+def _waveform_cache_path(media_path: Path, num_buckets: Optional[int]) -> Optional[Path]:
+    try:
+        st = media_path.stat()
+        key = f"{media_path}|{st.st_size}|{st.st_mtime_ns}|{num_buckets}"
+        digest = hashlib.sha1(key.encode("utf-8", errors="ignore")).hexdigest()
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ClipCraft" / "waveform_cache"
+        base.mkdir(parents=True, exist_ok=True)
+        return base / f"{digest}.npz"
+    except Exception:
+        return None
+
+
 def extract_audio_waveform_peaks(
     media_path: Path,
     num_buckets: Optional[int] = None,
@@ -1354,40 +1575,65 @@ def extract_audio_waveform_peaks(
 ) -> Optional[List[float]]:
     """
     Extracts real high-resolution audio waveform peak bars across the media file
-    with noise-floor gating and speech dynamic enhancement so word and sentence boundaries
-    are sharply distinguishable, just like DaVinci Resolve & Premiere Pro waveforms.
+    with disk caching, noise-floor gating, and speech dynamic enhancement so word and
+    sentence boundaries are sharply distinguishable, just like DaVinci Resolve.
     """
     media_path = Path(media_path).resolve()
     if not media_path.is_file():
         return None
 
-    # 1. Fast Native FFmpeg raw s16le stream at 2000 Hz with BELOW_NORMAL priority
+    cache_file = _waveform_cache_path(media_path, num_buckets)
+    if cache_file and cache_file.is_file():
+        try:
+            with np.load(str(cache_file), allow_pickle=False) as z:
+                arr = z["peaks"]
+                dur = float(z["duration"][0])
+                if arr is not None and arr.size > 0:
+                    return WaveformPeaks(arr.tolist(), duration=dur)
+        except Exception:
+            pass
+
+    def _save_cache(wf: WaveformPeaks):
+        if not cache_file or not wf:
+            return
+        try:
+            tmp = cache_file.with_suffix(".tmp.npz")
+            np.savez_compressed(
+                str(tmp),
+                peaks=np.asarray(wf, dtype=np.float32),
+                duration=np.asarray([float(wf.duration)], dtype=np.float64),
+            )
+            tmp.replace(cache_file)
+        except Exception:
+            pass
+
+    # 1. Fast Native FFmpeg raw s16le stream at 2000 Hz (normal priority, skip video/subs/data)
     try:
         ff = ffmpeg_exe or "ffmpeg"
         cmd = [
             str(ff),
             "-hide_banner",
             "-loglevel", "error",
+            "-threads", "0",
             "-i", str(media_path),
-            "-vn",
+            "-vn", "-sn", "-dn",
             "-ac", "1",
             "-ar", "2000",
             "-f", "s16le",
             "-",
         ]
         cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        if hasattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS"):
-            cflags |= subprocess.BELOW_NORMAL_PRIORITY_CLASS
         res = subprocess.run(
             cmd,
             capture_output=True,
             creationflags=cflags,
-            timeout=60,
+            timeout=120,
         )
         if res.returncode == 0 and res.stdout:
             samples = np.abs(np.frombuffer(res.stdout, dtype=np.int16).astype(np.float32))
             res_peaks = _process_audio_samples(samples, num_buckets)
             if res_peaks:
+                _save_cache(res_peaks)
                 return res_peaks
     except Exception:
         pass
@@ -1409,6 +1655,7 @@ def extract_audio_waveform_peaks(
                 samples = np.abs(np.concatenate(chunks).astype(np.float32))
                 res_peaks = _process_audio_samples(samples, num_buckets)
                 if res_peaks:
+                    _save_cache(res_peaks)
                     return res_peaks
         except Exception:
             pass

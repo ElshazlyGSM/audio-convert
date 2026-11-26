@@ -339,7 +339,8 @@ class VideoTransitionDialog(tk.Toplevel):
         )
         gallery_frame.pack(fill="both", expand=True, pady=(0, 8))
 
-        canvas_cards = tk.Canvas(gallery_frame, bg="#161b22", highlightthickness=0)
+        is_dark = (getattr(self.parent, "theme_var", None) and self.parent.theme_var.get() == "dark")
+        canvas_cards = tk.Canvas(gallery_frame, bg="#161b22" if is_dark else "#f0f0f0", highlightthickness=0)
         v_scroll = ttk.Scrollbar(gallery_frame, orient="vertical", command=canvas_cards.yview)
         self.cards_inner = ttk.Frame(canvas_cards)
 
@@ -494,11 +495,12 @@ class VideoTransitionDialog(tk.Toplevel):
             # Card Header: Icon + Title
             title_txt = p["label_ar"] if self.is_ar else p["label_en"]
             icon = p.get("icon", "✨")
+            is_dark = (getattr(self.parent, "theme_var", None) and self.parent.theme_var.get() == "dark")
             lbl_name = ttk.Label(
                 card,
                 text=f"{icon} {title_txt}",
                 font=("Segoe UI", 9, "bold"),
-                foreground="#58a6ff" if is_sel else "#c9d1d9",
+                foreground="#58a6ff" if is_sel else ("#c9d1d9" if is_dark else "#24292f"),
             )
             lbl_name.pack(anchor="w")
 
@@ -509,7 +511,7 @@ class VideoTransitionDialog(tk.Toplevel):
                 text=desc_txt,
                 font=("Segoe UI", 7),
                 wraplength=280,
-                foreground="#8b949e",
+                foreground="#8b949e" if is_dark else "#57606a",
             )
             lbl_desc.pack(anchor="w", pady=(2, 4))
 
