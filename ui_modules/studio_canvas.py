@@ -17,6 +17,8 @@ from video_studio.aspect_ratios import (
     ASPECT_RATIOS,
     clamp_pan_for_transform,
     render_transformed_pil_frame,
+    normalize_transform_keyframes,
+    interpolate_transform_keyframes,
 )
 from video_studio.color_grading import apply_color_to_image, is_color_neutral, extract_video_sample_frame
 from video_studio.branding import (
@@ -344,8 +346,9 @@ class StudioCanvasMixin:
             if hasattr(self, "_render_player_studio_canvas"):
                 self._render_player_studio_canvas()
 
-    def _show_vlc_surface(self):
-        self.studio_live_preview_mode = False
+    def _show_vlc_surface(self, preserve_mode: bool = False):
+        if not preserve_mode:
+            self.studio_live_preview_mode = False
         if hasattr(self, "video_surface") and hasattr(self, "player_studio_canvas"):
             cw = max(40, self.player_studio_canvas.winfo_width())
             ch = max(40, self.player_studio_canvas.winfo_height())
@@ -366,8 +369,9 @@ class StudioCanvasMixin:
             self.apply_video_aspect_ratio()
             self.apply_video_color_adjustments()
 
-    def _show_studio_canvas(self):
-        self.studio_live_preview_mode = True
+    def _show_studio_canvas(self, preserve_mode: bool = False):
+        if not preserve_mode:
+            self.studio_live_preview_mode = True
         self._hide_playback_overlay()
         if hasattr(self, "video_surface"):
             try:
@@ -398,13 +402,10 @@ class StudioCanvasMixin:
             self._show_vlc_surface()
         else:
             self.studio_live_preview_mode = True
-            if self._is_playing():
-                self._show_vlc_surface()
-            else:
-                self._show_studio_canvas()
-                tl_sec = self._current_timeline_seconds()
-                _idx, _c, src_sec = self.nle_project.timeline_to_source(tl_sec) if hasattr(self, "nle_project") else (0, None, tl_sec)
-                self._request_fast_preview_frame(src_sec, force=True)
+            self._show_studio_canvas()
+            tl_sec = self._current_timeline_seconds()
+            _idx, _c, src_sec = self.nle_project.timeline_to_source(tl_sec) if hasattr(self, "nle_project") else (0, None, tl_sec)
+            self._request_fast_preview_frame(src_sec, force=not self._is_playing())
 
     def toggle_video_size(self):
         th_dlg = getattr(self, "_theater_dialog", None)
@@ -455,7 +456,7 @@ class StudioCanvasMixin:
     # -------------------------------------------------------------------------
     def _present_studio_frame_fast(self):
         self._studio_paint_pending = False
-        if self._is_playing():
+        if self._is_playing() and not getattr(self, "studio_live_preview_mode", False):
             return
         try:
             self._render_player_studio_canvas()
@@ -487,8 +488,10 @@ class StudioCanvasMixin:
             self._render_player_studio_canvas()
             return
 
+        req_tl_sec = float(getattr(self, "nle_playhead_sec", 0.0))
+        req_c_idx = getattr(self, "active_playback_clip_idx", 0)
         self._preview_request_id = getattr(self, "_preview_request_id", 0) + 1
-        self._pending_preview_ts = (ts, force, self._preview_request_id)
+        self._pending_preview_ts = (ts, force, self._preview_request_id, req_tl_sec, req_c_idx)
         if getattr(self, "_preview_decode_busy", False):
             return
         self._preview_decode_busy = True
@@ -500,13 +503,23 @@ class StudioCanvasMixin:
                     if req is None:
                         break
                     self._pending_preview_ts = None
-                    req_ts, _req_force, request_id = req
+                    req_ts, _req_force, request_id, tl_sec_snap, c_idx_snap = req
                     vpath = self.input_path
                     if not vpath or not vpath.is_file():
                         break
                     is_playing = bool(hasattr(self, "_is_playing") and self._is_playing())
                     preview_dim = 640 if is_playing else (1280 if _req_force else 854)
-                    cancelled = lambda: (request_id != self._preview_request_id or vpath != self.input_path or self._is_playing())
+                    if is_playing and getattr(self, "studio_live_preview_mode", False):
+                        cancelled = lambda: (
+                            vpath != self.input_path
+                            or not getattr(self, "studio_live_preview_mode", False)
+                        )
+                    else:
+                        cancelled = lambda: (
+                            request_id != self._preview_request_id
+                            or vpath != self.input_path
+                            or (self._is_playing() and not getattr(self, "studio_live_preview_mode", False))
+                        )
                     frame = self.fast_preview.get_frame(vpath, req_ts, max_dim=preview_dim, fast_mode=False, is_cancelled=cancelled)
                     if cancelled():
                         # Newer scrub/seek position arrived; drop stale frame immediately without heavy composition
@@ -522,8 +535,7 @@ class StudioCanvasMixin:
                             bh = max(24, int(vy1 - vy0))
                             if bw >= 40 and bh >= 40:
                                 fit_m = self.video_branding_config.get("fit_mode", "crop")
-                                c_idx = getattr(self, "active_playback_clip_idx", 0)
-                                xf = self._get_effective_video_transform(c_idx)
+                                xf = self._get_effective_video_transform(c_idx_snap, tl_sec=tl_sec_snap)
                                 color_cfg = self.video_branding_config.get("color_config", {})
                                 color_on = bool(
                                     isinstance(color_cfg, dict)
@@ -590,25 +602,51 @@ class StudioCanvasMixin:
         c_idx, _c, _src = self.nle_project.timeline_to_source(getattr(self, "nle_playhead_sec", 0.0))
         return max(0, min(len(self.nle_project.clips) - 1, c_idx))
 
-    def _get_effective_video_transform(self, clip_idx=None) -> dict:
+    def _get_active_keyframes_ctx(self, clip_idx=None, tl_sec=None):
+        if clip_idx is None:
+            clip_idx = self._get_selected_or_active_clip_idx()
+        clip = None
+        if hasattr(self, "nle_project") and 0 <= clip_idx < len(self.nle_project.clips):
+            clip = self.nle_project.clips[clip_idx]
+        t_now = float(tl_sec if tl_sec is not None else getattr(self, "nle_playhead_sec", 0.0))
+        if clip and clip.get("custom_transform", False):
+            local_t = max(0.0, t_now - float(clip.get("tl_start", 0.0)))
+            return clip, "keyframes", local_t, True
+        return self.video_branding_config, "video_keyframes", max(0.0, t_now), False
+
+    def _get_effective_video_transform(self, clip_idx=None, tl_sec=None) -> dict:
         if clip_idx is None:
             clip_idx = self._get_selected_or_active_clip_idx()
         clip = None
         if hasattr(self, "nle_project") and 0 <= clip_idx < len(self.nle_project.clips):
             clip = self.nle_project.clips[clip_idx]
         clamp_edges = bool(self.video_branding_config.get("video_clamp_edges", True))
+        t_now = float(tl_sec if tl_sec is not None else getattr(self, "nle_playhead_sec", 0.0))
         if clip and clip.get("custom_transform", False):
+            base_z = float(clip.get("zoom", 1.0))
+            base_px = float(clip.get("pan_x", 0.0))
+            base_py = float(clip.get("pan_y", 0.0))
+            kfs = normalize_transform_keyframes(clip.get("keyframes"))
+            if kfs:
+                local_t = max(0.0, t_now - float(clip.get("tl_start", 0.0)))
+                base_z, base_px, base_py = interpolate_transform_keyframes(kfs, local_t, base_z, base_px, base_py)
             return {
-                "zoom": float(clip.get("zoom", 1.0)),
-                "pan_x": float(clip.get("pan_x", 0.0)),
-                "pan_y": float(clip.get("pan_y", 0.0)),
+                "zoom": base_z,
+                "pan_x": base_px,
+                "pan_y": base_py,
                 "flip_h": bool(clip.get("flip_h", False)),
                 "clamp_edges": clamp_edges,
             }
+        base_z = float(self.video_branding_config.get("video_zoom", 1.0))
+        base_px = float(self.video_branding_config.get("video_pan_x", 0.0))
+        base_py = float(self.video_branding_config.get("video_pan_y", 0.0))
+        kfs = normalize_transform_keyframes(self.video_branding_config.get("video_keyframes"))
+        if kfs:
+            base_z, base_px, base_py = interpolate_transform_keyframes(kfs, max(0.0, t_now), base_z, base_px, base_py)
         return {
-            "zoom": float(self.video_branding_config.get("video_zoom", 1.0)),
-            "pan_x": float(self.video_branding_config.get("video_pan_x", 0.0)),
-            "pan_y": float(self.video_branding_config.get("video_pan_y", 0.0)),
+            "zoom": base_z,
+            "pan_x": base_px,
+            "pan_y": base_py,
             "flip_h": bool(self.video_branding_config.get("video_flip_h", False)),
             "clamp_edges": clamp_edges,
         }
@@ -628,7 +666,30 @@ class StudioCanvasMixin:
             cw, ch = in_w, in_h
         return in_w, in_h, cw, ch
 
-    def _set_effective_video_transform(self, zoom=None, pan_x=None, pan_y=None, flip_h=None, clamp_edges=None):
+    def _upsert_transform_keyframe(self, container: dict, key_name: str, local_t: float, zoom: float, pan_x: float, pan_y: float):
+        kfs = normalize_transform_keyframes(container.get(key_name))
+        ease_mode = self.video_branding_config.get("video_kf_ease", "smooth")
+        t_round = round(max(0.0, float(local_t)), 3)
+        replaced = False
+        for kf in kfs:
+            if abs(kf["time"] - t_round) < 0.08:
+                kf["time"] = t_round
+                kf["zoom"] = round(zoom, 3)
+                kf["pan_x"] = round(pan_x, 4)
+                kf["pan_y"] = round(pan_y, 4)
+                replaced = True
+                break
+        if not replaced:
+            kfs.append({
+                "time": t_round,
+                "zoom": round(zoom, 3),
+                "pan_x": round(pan_x, 4),
+                "pan_y": round(pan_y, 4),
+                "ease": ease_mode,
+            })
+        container[key_name] = normalize_transform_keyframes(kfs)
+
+    def _set_effective_video_transform(self, zoom=None, pan_x=None, pan_y=None, flip_h=None, clamp_edges=None, update_keyframe=True):
         c_idx = self._get_selected_or_active_clip_idx()
         clip = self.nle_project.clips[c_idx] if (hasattr(self, "nle_project") and 0 <= c_idx < len(self.nle_project.clips)) else None
         cur = self._get_effective_video_transform(c_idx)
@@ -651,11 +712,110 @@ class StudioCanvasMixin:
             clip["pan_x"] = round(clamped_px, 4)
             clip["pan_y"] = round(clamped_py, 4)
             clip["flip_h"] = new_flip
+            if update_keyframe and normalize_transform_keyframes(clip.get("keyframes")):
+                if zoom is not None or pan_x is not None or pan_y is not None:
+                    t_now = float(getattr(self, "nle_playhead_sec", 0.0))
+                    local_t = max(0.0, t_now - float(clip.get("tl_start", 0.0)))
+                    self._upsert_transform_keyframe(clip, "keyframes", local_t, new_z, clamped_px, clamped_py)
         else:
             self.video_branding_config["video_zoom"] = round(new_z, 3)
             self.video_branding_config["video_pan_x"] = round(clamped_px, 4)
             self.video_branding_config["video_pan_y"] = round(clamped_py, 4)
             self.video_branding_config["video_flip_h"] = new_flip
+            if update_keyframe and normalize_transform_keyframes(self.video_branding_config.get("video_keyframes")):
+                if zoom is not None or pan_x is not None or pan_y is not None:
+                    t_now = max(0.0, float(getattr(self, "nle_playhead_sec", 0.0)))
+                    self._upsert_transform_keyframe(self.video_branding_config, "video_keyframes", t_now, new_z, clamped_px, clamped_py)
+
+    def _toggle_transform_keyframe(self):
+        c_idx = self._get_selected_or_active_clip_idx()
+        container, key_name, local_t, _is_clip = self._get_active_keyframes_ctx(c_idx)
+        kfs = normalize_transform_keyframes(container.get(key_name))
+        hit_idx = None
+        for i, kf in enumerate(kfs):
+            if abs(kf["time"] - local_t) < 0.08:
+                hit_idx = i
+                break
+
+        self.push_app_undo("تعديل نقاط الحركة (Keyframes)", "Toggle Transform Keyframe")
+        if hit_idx is not None:
+            kfs.pop(hit_idx)
+            container[key_name] = kfs
+        else:
+            xf = self._get_effective_video_transform(c_idx)
+            self._upsert_transform_keyframe(container, key_name, local_t, xf["zoom"], xf["pan_x"], xf["pan_y"])
+
+        self._ready_composed_video = None
+        self._sync_transform_sliders_from_state()
+        if hasattr(self, "davinci_timeline"):
+            self.davinci_timeline.redraw()
+        self._save_settings()
+        self._refresh_master_export_summary()
+        self._render_player_studio_canvas()
+
+    def _jump_transform_keyframe(self, direction: int):
+        c_idx = self._get_selected_or_active_clip_idx()
+        container, key_name, local_t, is_clip = self._get_active_keyframes_ctx(c_idx)
+        kfs = normalize_transform_keyframes(container.get(key_name))
+        if not kfs:
+            return
+        target_local = None
+        if direction < 0:
+            for kf in reversed(kfs):
+                if kf["time"] < local_t - 0.03:
+                    target_local = kf["time"]
+                    break
+        else:
+            for kf in kfs:
+                if kf["time"] > local_t + 0.03:
+                    target_local = kf["time"]
+                    break
+        if target_local is None:
+            return
+
+        if is_clip and hasattr(self, "nle_project") and 0 <= c_idx < len(self.nle_project.clips):
+            tl_target = float(self.nle_project.clips[c_idx].get("tl_start", 0.0)) + target_local
+        else:
+            tl_target = target_local
+
+        if hasattr(self, "davinci_timeline") and hasattr(self.davinci_timeline, "set_playhead"):
+            self.davinci_timeline.set_playhead(tl_target, auto_follow=True, notify=True)
+        elif hasattr(self, "_on_nle_timeline_seek"):
+            self._on_nle_timeline_seek(tl_target)
+        self._sync_transform_sliders_from_state()
+
+    def _clear_transform_keyframes(self):
+        c_idx = self._get_selected_or_active_clip_idx()
+        container, key_name, _local_t, _is_clip = self._get_active_keyframes_ctx(c_idx)
+        if not container.get(key_name):
+            return
+        self.push_app_undo("مسح جميع نقاط الحركة", "Clear All Transform Keyframes")
+        xf = self._get_effective_video_transform(c_idx)
+        container[key_name] = []
+        self._set_effective_video_transform(zoom=xf["zoom"], pan_x=xf["pan_x"], pan_y=xf["pan_y"], update_keyframe=False)
+        self._ready_composed_video = None
+        self._sync_transform_sliders_from_state()
+        if hasattr(self, "davinci_timeline"):
+            self.davinci_timeline.redraw()
+        self._save_settings()
+        self._refresh_master_export_summary()
+        self._render_player_studio_canvas()
+
+    def _toggle_keyframe_ease(self):
+        cur_ease = self.video_branding_config.get("video_kf_ease", "smooth")
+        new_ease = "linear" if cur_ease == "smooth" else "smooth"
+        self.video_branding_config["video_kf_ease"] = new_ease
+        c_idx = self._get_selected_or_active_clip_idx()
+        container, key_name, _local_t, _is_clip = self._get_active_keyframes_ctx(c_idx)
+        kfs = normalize_transform_keyframes(container.get(key_name))
+        if kfs:
+            for kf in kfs:
+                kf["ease"] = new_ease
+            container[key_name] = kfs
+        self._ready_composed_video = None
+        self._sync_transform_sliders_from_state()
+        self._save_settings()
+        self._render_player_studio_canvas()
 
     def _sync_transform_sliders_from_state(self):
         if not hasattr(self, "vid_zoom_var"):
@@ -693,6 +853,34 @@ class StudioCanvasMixin:
                 self.vid_panx_val_lbl.configure(text=f"{px_pct:+d}%" if px_pct != 0 else "0%")
             if hasattr(self, "vid_pany_val_lbl"):
                 self.vid_pany_val_lbl.configure(text=f"{py_pct:+d}%" if py_pct != 0 else "0%")
+
+            if hasattr(self, "btn_xf_kf_toggle"):
+                container, key_name, local_t, _is_clip = self._get_active_keyframes_ctx(c_idx)
+                kfs = normalize_transform_keyframes(container.get(key_name))
+                on_kf = any(abs(k["time"] - local_t) < 0.08 for k in kfs)
+                has_prev = any(k["time"] < local_t - 0.03 for k in kfs)
+                has_next = any(k["time"] > local_t + 0.03 for k in kfs)
+                is_ar = (self.language_var.get() == "العربية") if hasattr(self, "language_var") else True
+                if on_kf:
+                    self.btn_xf_kf_toggle.configure(text="◆", foreground="#ff4d4f")
+                elif kfs:
+                    self.btn_xf_kf_toggle.configure(text="◇", foreground="#58a6ff")
+                else:
+                    self.btn_xf_kf_toggle.configure(text="◇", foreground="#8b949e")
+                if hasattr(self, "btn_xf_kf_prev"):
+                    self.btn_xf_kf_prev.configure(state="normal" if has_prev else "disabled")
+                if hasattr(self, "btn_xf_kf_next"):
+                    self.btn_xf_kf_next.configure(state="normal" if has_next else "disabled")
+                if hasattr(self, "btn_xf_kf_clear"):
+                    self.btn_xf_kf_clear.configure(state="normal" if kfs else "disabled")
+                if hasattr(self, "btn_xf_kf_ease"):
+                    ease_mode = (kfs[0].get("ease") if kfs else self.video_branding_config.get("video_kf_ease", "smooth"))
+                    self.btn_xf_kf_ease.configure(
+                        text=("🌊 ناعم" if is_ar else "🌊 Smooth") if ease_mode == "smooth" else ("📏 خطي" if is_ar else "📏 Linear")
+                    )
+                if hasattr(self, "lbl_xf_kf_info"):
+                    kf_word = "نقطة" if is_ar else "KF"
+                    self.lbl_xf_kf_info.configure(text=f"{len(kfs)} {kf_word}")
 
             if clip is not None:
                 spd = float(clip.get("speed", 1.0))
@@ -1335,7 +1523,12 @@ class StudioCanvasMixin:
 
         # 7. Sync video_surface placement and overlay geometry if video is currently playing
         if hasattr(self, "video_surface"):
-            if self._is_playing() and not in_gap and not getattr(self, "_transport_waiting", False):
+            if (
+                self._is_playing()
+                and not in_gap
+                and not getattr(self, "_transport_waiting", False)
+                and not getattr(self, "studio_live_preview_mode", False)
+            ):
                 self.video_surface.place(in_=self.player_studio_canvas, x=vx0, y=vy0, width=box_w, height=box_h)
                 try:
                     tk.Misc.tkraise(self.video_surface)

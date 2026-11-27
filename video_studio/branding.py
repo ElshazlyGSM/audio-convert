@@ -6,6 +6,7 @@ Developer: ahmed elshazly | Elshazly.gsm@gmail.com
 """
 
 import os
+import sys
 from pathlib import Path
 from typing import Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont
@@ -78,7 +79,18 @@ BANNER_TEXT_COLORS = {
 AVAILABLE_FONTS = [
     ("Cairo", "Cairo-Medium.ttf"),
     ("Cairo Bold", "Cairo-ExtraBold.ttf"),
+    ("Alexandria", "Alexandria-Medium.ttf"),
+    ("Alexandria Bold", "Alexandria-Bold.ttf"),
+    ("IBM Plex Sans Arabic", "IBMPlexSansArabic-Bold.ttf"),
+    ("Almarai", "Almarai-Bold.ttf"),
+    ("Almarai ExtraBold", "Almarai-ExtraBold.ttf"),
+    ("Readex Pro", "ReadexPro-Bold.ttf"),
+    ("Tajawal", "Tajawal-Bold.ttf"),
+    ("Lalezar", "Lalezar-Regular.ttf"),
+    ("Noto Kufi Arabic", "NotoKufiArabic-Bold.ttf"),
     ("Amiri", "Amiri-Bold.ttf"),
+    ("Noto Naskh Arabic", "NotoNaskhArabic-Bold.ttf"),
+    ("Aref Ruqaa", "ArefRuqaa-Bold.ttf"),
     ("Segoe UI", "segoeuib.ttf"),
     ("Tahoma", "tahomabd.ttf"),
     ("Simplified Arabic", "simpbdo.ttf"),
@@ -112,9 +124,12 @@ def _get_font(font_name="Cairo", size=36):
         fn_clean = fn_clean.split(",")[0].strip("() '\"")
 
     font_dirs = [
+        Path(__file__).resolve().parent.parent / "fonts",
         Path(os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Windows\Fonts")),
         Path("C:/Windows/Fonts"),
     ]
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        font_dirs.insert(0, Path(sys._MEIPASS) / "fonts")
 
     font_map = {k.lower(): v for k, v in AVAILABLE_FONTS}
     mapped_file = font_map.get(fn_clean.lower())

@@ -13,6 +13,8 @@ from .aspect_ratios import (
     compute_video_transform_geometry,
     clamp_pan_for_transform,
     render_transformed_pil_frame,
+    normalize_transform_keyframes,
+    interpolate_transform_keyframes,
 )
 from .subtitle_style import (
     SUBTITLE_COLORS,

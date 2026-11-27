@@ -198,6 +198,158 @@ def clamp_pan_for_transform(
     return round(pan_x, 4), round(pan_y, 4)
 
 
+def normalize_transform_keyframes(keyframes) -> list:
+    """
+    Normalizes, clamps, and time-sorts a list of DaVinci-style transform keyframes.
+    Each keyframe: {"time": float, "zoom": float, "pan_x": float, "pan_y": float, "ease": "smooth"|"linear"}
+    """
+    if not keyframes or not isinstance(keyframes, (list, tuple)):
+        return []
+    cleaned = []
+    for kf in keyframes:
+        if not isinstance(kf, dict):
+            continue
+        try:
+            t = max(0.0, float(kf.get("time", 0.0)))
+            z = max(0.25, min(4.0, float(kf.get("zoom", 1.0))))
+            px = max(-1.5, min(1.5, float(kf.get("pan_x", 0.0))))
+            py = max(-1.5, min(1.5, float(kf.get("pan_y", 0.0))))
+            ease = "linear" if kf.get("ease") == "linear" else "smooth"
+            cleaned.append({
+                "time": round(t, 3),
+                "zoom": round(z, 3),
+                "pan_x": round(px, 4),
+                "pan_y": round(py, 4),
+                "ease": ease,
+            })
+        except (TypeError, ValueError):
+            continue
+    cleaned.sort(key=lambda k: k["time"])
+    # Deduplicate keyframes at the exact same timestamp (keep the latest entry)
+    dedup = []
+    for kf in cleaned:
+        if dedup and abs(dedup[-1]["time"] - kf["time"]) < 0.015:
+            dedup[-1] = kf
+        else:
+            dedup.append(kf)
+    return dedup
+
+
+def interpolate_transform_keyframes(
+    keyframes,
+    t: float,
+    default_zoom: float = 1.0,
+    default_pan_x: float = 0.0,
+    default_pan_y: float = 0.0,
+):
+    """
+    Evaluates (zoom, pan_x, pan_y) at time `t` seconds using smoothstep or linear interpolation.
+    """
+    kfs = normalize_transform_keyframes(keyframes)
+    if not kfs:
+        return float(default_zoom), float(default_pan_x), float(default_pan_y)
+    t = float(t)
+    if t <= kfs[0]["time"] or len(kfs) == 1:
+        return kfs[0]["zoom"], kfs[0]["pan_x"], kfs[0]["pan_y"]
+    if t >= kfs[-1]["time"]:
+        return kfs[-1]["zoom"], kfs[-1]["pan_x"], kfs[-1]["pan_y"]
+
+    for i in range(len(kfs) - 1):
+        a = kfs[i]
+        b = kfs[i + 1]
+        if a["time"] <= t <= b["time"]:
+            dt = b["time"] - a["time"]
+            if dt <= 1e-6:
+                return b["zoom"], b["pan_x"], b["pan_y"]
+            u = max(0.0, min(1.0, (t - a["time"]) / dt))
+            if a.get("ease", "smooth") == "smooth":
+                u = u * u * (3.0 - 2.0 * u)
+            z = a["zoom"] + (b["zoom"] - a["zoom"]) * u
+            px = a["pan_x"] + (b["pan_x"] - a["pan_x"]) * u
+            py = a["pan_y"] + (b["pan_y"] - a["pan_y"]) * u
+            return z, px, py
+
+    return kfs[-1]["zoom"], kfs[-1]["pan_x"], kfs[-1]["pan_y"]
+
+
+def slice_keyframes_for_clip(
+    keyframes,
+    clip_tl_start: float,
+    clip_tl_dur: float,
+    speed: float = 1.0,
+) -> list:
+    """
+    Converts timeline-level keyframes into clip-local keyframes for a clip
+    spanning [clip_tl_start, clip_tl_start + clip_tl_dur] on the timeline.
+    Note: FFmpeg sees the clip's source PTS [0, clip_tl_dur * speed] before setpts speed adjustment.
+    """
+    kfs = normalize_transform_keyframes(keyframes)
+    if not kfs:
+        return []
+    t0 = float(clip_tl_start)
+    t1 = t0 + max(0.05, float(clip_tl_dur))
+    spd = max(0.25, min(4.0, float(speed or 1.0)))
+
+    z_start, px_start, py_start = interpolate_transform_keyframes(kfs, t0)
+    z_end, px_end, py_end = interpolate_transform_keyframes(kfs, t1)
+
+    local_kfs = [
+        {"time": 0.0, "zoom": z_start, "pan_x": px_start, "pan_y": py_start, "ease": kfs[0].get("ease", "smooth")}
+    ]
+    for kf in kfs:
+        if t0 + 0.015 < kf["time"] < t1 - 0.015:
+            local_kfs.append({
+                "time": round((kf["time"] - t0) * spd, 3),
+                "zoom": kf["zoom"],
+                "pan_x": kf["pan_x"],
+                "pan_y": kf["pan_y"],
+                "ease": kf.get("ease", "smooth"),
+            })
+    local_kfs.append({
+        "time": round((t1 - t0) * spd, 3),
+        "zoom": z_end,
+        "pan_x": px_end,
+        "pan_y": py_end,
+        "ease": "smooth",
+    })
+    return normalize_transform_keyframes(local_kfs)
+
+
+def _build_ffmpeg_piecewise_expr(keyframes: list, key: str, default_val: float = 0.0) -> str:
+    """
+    Builds an FFmpeg av_expr piecewise expression over time `t` (in seconds)
+    for `zoom`, `pan_x`, or `pan_y`. Commas are escaped as `\\,` for filtergraphs.
+    """
+    if not keyframes:
+        return f"{float(default_val):.4f}"
+    if len(keyframes) == 1:
+        return f"{float(keyframes[0][key]):.4f}"
+
+    expr = f"{float(keyframes[-1][key]):.4f}"
+    for i in range(len(keyframes) - 2, -1, -1):
+        a = keyframes[i]
+        b = keyframes[i + 1]
+        t0 = float(a["time"])
+        t1 = float(b["time"])
+        v0 = float(a[key])
+        v1 = float(b[key])
+        dt = t1 - t0
+        if dt <= 1e-4 or abs(v1 - v0) <= 1e-5:
+            seg = f"{v0:.4f}"
+        else:
+            u = f"clip((t-{t0:.3f})/{dt:.3f}\\,0\\,1)"
+            if a.get("ease", "smooth") == "smooth":
+                u_smooth = f"pow({u}\\,2)*(3-2*{u})"
+                seg = f"({v0:.4f}+({v1 - v0:+.4f})*{u_smooth})"
+            else:
+                seg = f"({v0:.4f}+({v1 - v0:+.4f})*{u})"
+        expr = f"if(lt(t\\,{t1:.3f})\\,{seg}\\,{expr})"
+
+    t_first = float(keyframes[0]["time"])
+    v_first = float(keyframes[0][key])
+    return f"if(lt(t\\,{t_first:.3f})\\,{v_first:.4f}\\,{expr})"
+
+
 def render_transformed_pil_frame(
     pil_img: Image.Image,
     box_w: int,
@@ -313,6 +465,63 @@ def build_aspect_ratio_filter(
     pan_y = float(vt.get("pan_y", 0.0) if vt.get("pan_y") is not None else 0.0)
     flip_h = bool(vt.get("flip_h", False))
     clamp_edges = bool(vt.get("clamp_edges", True))
+    keyframes = normalize_transform_keyframes(vt.get("keyframes"))
+
+    if len(keyframes) == 1:
+        zoom = keyframes[0]["zoom"]
+        pan_x = keyframes[0]["pan_x"]
+        pan_y = keyframes[0]["pan_y"]
+        keyframes = []
+
+    has_animated_keyframes = False
+    if len(keyframes) >= 2:
+        z0, px0, py0 = keyframes[0]["zoom"], keyframes[0]["pan_x"], keyframes[0]["pan_y"]
+        has_animated_keyframes = any(
+            abs(k["zoom"] - z0) > 1e-3 or abs(k["pan_x"] - px0) > 1e-3 or abs(k["pan_y"] - py0) > 1e-3
+            for k in keyframes[1:]
+        )
+        if not has_animated_keyframes:
+            zoom, pan_x, pan_y = z0, px0, py0
+
+    if has_animated_keyframes:
+        eff_fit = "crop" if (target_ratio == "original" and fit_mode not in ("blur", "pad")) else fit_mode
+        base_scale = max(out_w / in_w, out_h / in_h) if eff_fit == "crop" else min(out_w / in_w, out_h / in_h)
+        z_expr = _build_ffmpeg_piecewise_expr(keyframes, "zoom", zoom)
+        px_expr = _build_ffmpeg_piecewise_expr(keyframes, "pan_x", pan_x)
+        py_expr = _build_ffmpeg_piecewise_expr(keyframes, "pan_y", pan_y)
+
+        w_expr = f"max(2\\,trunc(({in_w * base_scale:.6f}*({z_expr}))/2)*2)"
+        h_expr = f"max(2\\,trunc(({in_h * base_scale:.6f}*({z_expr}))/2)*2)"
+        vx_raw = f"((W-w)/2+({px_expr})*W)"
+        vy_raw = f"((H-h)/2+({py_expr})*H)"
+        if clamp_edges and eff_fit == "crop":
+            vx_expr = f"if(gte(w\\,W)\\,clip({vx_raw}\\,W-w\\,0)\\,{vx_raw})"
+            vy_expr = f"if(gte(h\\,H)\\,clip({vy_raw}\\,H-h\\,0)\\,{vy_raw})"
+        else:
+            vx_expr = vx_raw
+            vy_expr = vy_raw
+
+        flip_prefix = "hflip," if flip_h else ""
+        uid = output_label.replace("[", "").replace("]", "")
+        if eff_fit == "blur":
+            bg_chain = (
+                f"[bg_in_{uid}]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:"
+                f"in_range=auto:out_range=tv:out_color_matrix=bt709,"
+                f"crop={out_w}:{out_h},boxblur=20:5,setsar=1[bg_{uid}];"
+            )
+        else:
+            bg_chain = (
+                f"[bg_in_{uid}]scale={out_w}:{out_h}:in_range=auto:out_range=tv:out_color_matrix=bt709,"
+                f"setsar=1,drawbox=c=black:t=fill[bg_{uid}];"
+            )
+
+        filter_str = (
+            f"[{input_label}]{flip_prefix}split=2[bg_in_{uid}][fg_in_{uid}];"
+            f"{bg_chain}"
+            f"[fg_in_{uid}]scale=w='{w_expr}':h='{h_expr}':eval=frame:in_range=auto:out_range=tv:out_color_matrix=bt709[fg_{uid}];"
+            f"[bg_{uid}][fg_{uid}]overlay=x='{vx_expr}':y='{vy_expr}':eval=frame:format=auto,setsar=1[{output_label}]"
+        )
+        return filter_str, out_w, out_h
 
     has_custom_transform = (
         abs(zoom - 1.0) > 0.005

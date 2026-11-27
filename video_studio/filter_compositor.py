@@ -160,7 +160,7 @@ def get_available_video_encoders(
 
 from PIL import Image
 
-from .aspect_ratios import build_aspect_ratio_filter, get_aspect_ratio_dimensions
+from .aspect_ratios import build_aspect_ratio_filter, get_aspect_ratio_dimensions, slice_keyframes_for_clip
 from .branding import (
     generate_text_overlay_image,
     build_logo_overlay_filter,
@@ -902,9 +902,22 @@ def export_styled_video(
                     "pan_y": clip.get("pan_y", 0.0),
                     "flip_h": clip.get("flip_h", False),
                     "clamp_edges": (video_transform or {}).get("clamp_edges", True),
+                    "keyframes": list(clip.get("keyframes", []) or []),
                 }
             else:
-                c_vt = video_transform
+                global_kfs = (video_transform or {}).get("keyframes")
+                if global_kfs:
+                    clip_tl_dur_pre = raw_dur / spd
+                    sliced_kfs = slice_keyframes_for_clip(
+                        global_kfs,
+                        clip_tl_start=desired_tl_start,
+                        clip_tl_dur=clip_tl_dur_pre,
+                        speed=spd,
+                    )
+                    c_vt = dict(video_transform or {})
+                    c_vt["keyframes"] = sliced_kfs
+                else:
+                    c_vt = video_transform
 
             ar_str, canvas_w, canvas_h = build_aspect_ratio_filter(
                 target_ratio=aspect_ratio,

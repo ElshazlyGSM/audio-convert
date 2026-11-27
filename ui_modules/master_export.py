@@ -439,6 +439,7 @@ class MasterExportMixin:
             "pan_y": float(self.video_branding_config.get("video_pan_y", 0.0)),
             "flip_h": bool(self.video_branding_config.get("video_flip_h", False)),
             "clamp_edges": bool(self.video_branding_config.get("video_clamp_edges", True)),
+            "keyframes": list(self.video_branding_config.get("video_keyframes", []) or []),
         }
 
         has_nle = hasattr(self, "nle_project")
@@ -811,7 +812,8 @@ class MasterExportMixin:
                 "pan_x": selected_clip.get("pan_x", 0.0),
                 "pan_y": selected_clip.get("pan_y", 0.0),
                 "flip_h": selected_clip.get("flip_h", False),
-                "clamp_edges": True,
+                "clamp_edges": bool(self.video_branding_config.get("video_clamp_edges", True)),
+                "keyframes": list(selected_clip.get("keyframes", []) or []),
             }
 
         # Modular Overlays

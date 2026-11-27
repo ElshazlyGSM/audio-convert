@@ -9,6 +9,7 @@ Developer: ahmed elshazly | Elshazly.gsm@gmail.com
 
 import copy
 import math
+import sys
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
@@ -366,6 +367,7 @@ class DaVinciTimelinePanel(ttk.Frame):
             activeforeground="#ffffff",
             font=("Segoe UI", 8),
             cursor="hand2",
+            takefocus=0,
         )
         self.chk_ripple.pack(side="left", padx=(3, 4))
 
@@ -459,6 +461,7 @@ class DaVinciTimelinePanel(ttk.Frame):
             orient="horizontal",
             length=92,
             command=self._on_zoom_slider,
+            takefocus=0,
         )
         self.zoom_scale.pack(side="right", padx=2)
         add_tooltip(self.zoom_scale, "شريط تكبير وتصغير التايم لاين", "Timeline Zoom Slider")
@@ -543,6 +546,7 @@ class DaVinciTimelinePanel(ttk.Frame):
             pady=2,
             font=("Segoe UI", 8, "bold"),
             cursor="hand2",
+            takefocus=0,
         )
         b.pack(side="left", padx=1)
         return b
@@ -562,6 +566,7 @@ class DaVinciTimelinePanel(ttk.Frame):
             pady=1,
             font=("Segoe UI", 8),
             cursor="hand2",
+            takefocus=0,
         )
 
     def toggle_linked_selection(self):
@@ -1268,7 +1273,7 @@ class DaVinciTimelinePanel(ttk.Frame):
             c.itemconfigure(self._blade_txt_id, state="hidden")
         return True
 
-    def set_playhead(self, tl_sec: float, auto_follow: bool = False):
+    def set_playhead(self, tl_sec: float, auto_follow: bool = False, notify: bool = False):
         tot = max(0.1, self.nle.total_duration)
         self.playhead_sec = max(0.0, min(tot, float(tl_sec or 0.0)))
         scrolled = False
@@ -1283,6 +1288,8 @@ class DaVinciTimelinePanel(ttk.Frame):
                     scrolled = True
         if scrolled or not self._update_playhead_fast():
             self.redraw()
+        if notify and callable(self.on_scrub):
+            self.on_scrub(self.playhead_sec, True)
 
     # ------------------------------------------------------------------
     # Extreme Precision Zoom & Scroll Geometry (Up to 300 px/sec!)
@@ -1551,6 +1558,18 @@ class DaVinciTimelinePanel(ttk.Frame):
         if k == "backspace" or kc == 8:
             self.delete_selected(ripple=False)
             return "break"
+
+        if k in ("left", "right") or kc in (37, 39):
+            app = self._get_app()
+            if app and hasattr(app, "_handle_studio_arrow_key"):
+                if app._handle_studio_arrow_key(event) == "break":
+                    return "break"
+            alt_held = bool(event.state & 0x20000) if sys.platform.startswith("win") else bool(event.state & 0x0008)
+            step = 10.0 if alt_held else (5.0 if shift else (0.1 if ctrl else 1.0))
+            delta = -step if (k == "left" or kc == 37) else step
+            if app and hasattr(app, "seek_relative"):
+                app.seek_relative(delta)
+                return "break"
 
         # Playback speed & transport controls (A, S, D, Space)
         if not ctrl:
@@ -2933,6 +2952,34 @@ class DaVinciTimelinePanel(ttk.Frame):
         )
         c.create_line(self.HEADER_W, 0, self.HEADER_W, self.RULER_H, fill="#343b48" if is_dark else "#d0d7de", width=1)
         c.create_line(0, self.RULER_H, self.HEADER_W, self.RULER_H, fill="#343b48" if is_dark else "#d0d7de", width=1)
+
+        # 8b. DaVinci Transform Keyframe Diamonds on Ruler
+        app_ref = self._get_app() if hasattr(self, "_get_app") else None
+        kf_entries = []  # (tl_sec, color, kind, clip_idx, local_sec)
+        if app_ref and hasattr(app_ref, "video_branding_config"):
+            for kf in (app_ref.video_branding_config.get("video_keyframes") or []):
+                if isinstance(kf, dict) and "time" in kf:
+                    lt = float(kf["time"])
+                    kf_entries.append((lt, "#f0b429", "global", None, lt))
+        for ci, clp in enumerate(getattr(getattr(self, "nle", None), "clips", []) or []):
+            if clp.get("custom_transform") and clp.get("keyframes"):
+                c_tl = float(clp.get("tl_start", 0.0))
+                for kf in clp.get("keyframes", []):
+                    if isinstance(kf, dict) and "time" in kf:
+                        lt = float(kf["time"])
+                        kf_entries.append((c_tl + lt, "#58a6ff", "clip", ci, lt))
+        self._kf_hit_boxes = []
+        for kt, kcol, k_kind, k_cidx, k_lt in kf_entries:
+            kx = self._sec_to_x(kt, tot_dur, tot_px)
+            if self.HEADER_W <= kx <= cw:
+                ky = self.RULER_H - 6
+                c.create_polygon(
+                    [kx, ky - 5, kx + 5, ky, kx, ky + 5, kx - 5, ky],
+                    fill=kcol,
+                    outline="#0d1117",
+                    width=1,
+                )
+                self._kf_hit_boxes.append((kx, ky, kt, k_kind, k_cidx, k_lt))
 
         # 9. DaVinci Resolve Red Playhead (persistent IDs for O(1) playback updates)
         tracks_bottom_y = max(ch, cur_y)
@@ -4360,9 +4407,68 @@ class DaVinciTimelinePanel(ttk.Frame):
         self.on_modified()
         self.redraw()
 
+    def _delete_ruler_keyframe(self, k_kind: str, k_cidx: Optional[int], k_lt: float):
+        app_ref = self._get_app() if hasattr(self, "_get_app") else None
+        if not app_ref:
+            return
+        if hasattr(app_ref, "push_app_undo"):
+            app_ref.push_app_undo("حذف نقطة حركة (Keyframe)", "Delete Transform Keyframe")
+        if k_kind == "global" and hasattr(app_ref, "video_branding_config"):
+            kfs = list(app_ref.video_branding_config.get("video_keyframes") or [])
+            app_ref.video_branding_config["video_keyframes"] = [
+                k for k in kfs if not (isinstance(k, dict) and abs(float(k.get("time", -999)) - k_lt) < 0.08)
+            ]
+        elif k_kind == "clip" and k_cidx is not None and hasattr(app_ref, "nle_project"):
+            clips = getattr(app_ref.nle_project, "clips", [])
+            if 0 <= k_cidx < len(clips):
+                kfs = list(clips[k_cidx].get("keyframes") or [])
+                clips[k_cidx]["keyframes"] = [
+                    k for k in kfs if not (isinstance(k, dict) and abs(float(k.get("time", -999)) - k_lt) < 0.08)
+                ]
+        app_ref._ready_composed_video = None
+        if hasattr(app_ref, "_sync_transform_sliders_from_state"):
+            app_ref._sync_transform_sliders_from_state()
+        self.redraw()
+        if hasattr(app_ref, "_save_settings"):
+            app_ref._save_settings()
+        if hasattr(app_ref, "_refresh_master_export_summary"):
+            app_ref._refresh_master_export_summary()
+        if hasattr(app_ref, "_render_player_studio_canvas"):
+            app_ref._render_player_studio_canvas()
+
     def _on_right_click(self, event):
         mx, my = event.x, event.y
         ar = self._is_ar()
+        if mx >= self.HEADER_W and my <= self.RULER_H:
+            hit_kf = None
+            for kx, ky, kt, k_kind, k_cidx, k_lt in getattr(self, "_kf_hit_boxes", []):
+                if abs(mx - kx) <= 9 and abs(my - ky) <= 9:
+                    hit_kf = (kt, k_kind, k_cidx, k_lt)
+                    break
+            if hit_kf is not None or getattr(self, "_kf_hit_boxes", []):
+                menu = self._create_dark_menu()
+                if hit_kf is not None:
+                    kt, k_kind, k_cidx, k_lt = hit_kf
+                    menu.add_command(
+                        label="🎯 " + ("الانتقال لنقطة الزووم" if ar else "Jump to Keyframe"),
+                        command=lambda t=kt: self.set_playhead(t, auto_follow=True, notify=True),
+                    )
+                    menu.add_command(
+                        label="🗑️ " + ("حذف نقطة الزووم هذه" if ar else "Delete This Keyframe"),
+                        command=lambda kd=k_kind, ci=k_cidx, lt=k_lt: self._delete_ruler_keyframe(kd, ci, lt),
+                    )
+                    menu.add_separator()
+                app_ref = self._get_app() if hasattr(self, "_get_app") else None
+                if app_ref and hasattr(app_ref, "_clear_transform_keyframes"):
+                    menu.add_command(
+                        label="🧹 " + ("مسح جميع نقاط الزووم" if ar else "Clear All Keyframes"),
+                        command=app_ref._clear_transform_keyframes,
+                    )
+                try:
+                    menu.tk_popup(event.x_root, event.y_root)
+                finally:
+                    menu.grab_release()
+                return
         if mx < self.HEADER_W:
             tkey = self._y_to_track(my)
             if not tkey or tkey == "RULER":

@@ -1424,12 +1424,16 @@ class FastVideoPreviewProvider:
 
                     delta = ts - self._last_decoded_sec
 
-                    # 1. Quick reuse if within tiny playback jitter window (-0.035s to +0.015s)
-                    if abs(ts - getattr(self, "_last_requested_sec", -999)) < 1e-7 and self._last_pil is not None and self._last_max_dim == max_dim:
+                    # 1. Quick reuse if within tiny playback jitter window (-0.05s to +0.005s)
+                    if (
+                        (-0.05 <= delta <= 0.005 or abs(ts - getattr(self, "_last_requested_sec", -999)) < 1e-7)
+                        and self._last_pil is not None
+                        and self._last_max_dim == max_dim
+                    ):
                         return self._last_pil
 
                     # 2. Seek when scrubbing backward (< -0.05s) or jumping forward (> 0.40s) or on reset
-                    need_seek = (delta < 0) or (delta > 0.40) or (self._last_decoded_sec < 0) or (self._frame_iter is None)
+                    need_seek = (delta < -0.05) or (delta > 0.40) or (self._last_decoded_sec < 0) or (self._frame_iter is None)
                     if need_seek:
                         tb = float(self._stream.time_base) if self._stream.time_base else (1.0 / 30.0)
                         seek_sec = max(0.0, ts - 0.04)

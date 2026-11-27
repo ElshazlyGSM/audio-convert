@@ -233,6 +233,15 @@ class PlaybackSyncMixin:
         if hasattr(self, "davinci_timeline") and hasattr(self.davinci_timeline, "show_hud_toast"):
             self.davinci_timeline.show_hud_toast(msg)
 
+        # Start playback if currently paused/stopped when speed button is pressed
+        try:
+            already_playing = bool(self.loaded_media_path == self.input_path and self._is_playing())
+        except Exception:
+            already_playing = False
+        if not already_playing and getattr(self, "input_path", None):
+            if hasattr(self, "play_source_file"):
+                self.play_source_file()
+
     def _apply_active_clip_playback_fx(self, clip=None):
         if not self.media_player:
             return
@@ -449,7 +458,7 @@ class PlaybackSyncMixin:
         self._transport_gap_target = is_gap
         self._transport_waiting = bool(resume)
         self.play_started_at = time.monotonic()
-        self._show_studio_canvas()
+        self._show_studio_canvas(preserve_mode=True)
         if is_gap:
             self._render_player_studio_canvas()
         elif not resume:
@@ -492,7 +501,7 @@ class PlaybackSyncMixin:
         self._publish_position(tl)
         self._refresh_play_button()
         self._update_run_state()
-        self._show_studio_canvas()
+        self._show_studio_canvas(preserve_mode=True)
         if clip is None:
             self._render_player_studio_canvas()
         else:
@@ -515,7 +524,7 @@ class PlaybackSyncMixin:
             self._publish_position(0.0)
         self._refresh_play_button()
         self._update_run_state()
-        self._show_studio_canvas()
+        self._show_studio_canvas(preserve_mode=True)
 
     def _cancel_playback_tick(self):
         tick = getattr(self, "playback_tick", None)
@@ -555,10 +564,12 @@ class PlaybackSyncMixin:
                 return  # No timeout is permitted to start the clock.
             self._transport_waiting = False
             if gap:
-                self._show_studio_canvas()
+                self._show_studio_canvas(preserve_mode=True)
                 self.playhead_engine.enter_gap(self.nle_playhead_sec, self.active_playback_clip_idx)
+            elif getattr(self, "studio_live_preview_mode", False):
+                self._show_studio_canvas(preserve_mode=True)
             else:
-                self._show_vlc_surface()
+                self._show_vlc_surface(preserve_mode=True)
                 self._attach_vlc_subtitles_if_available()
             for player in getattr(self, "_active_audio_players", []):
                 player.set_pause(0)
@@ -600,6 +611,9 @@ class PlaybackSyncMixin:
             return
         if result.is_gap:
             self._render_player_studio_canvas()
+        elif getattr(self, "studio_live_preview_mode", False):
+            _, _, src_now = self._map_timeline(result.tl_sec)
+            self._request_fast_preview_frame(src_now, force=False)
         elif hasattr(self, "_render_live_playback_overlays"):
             self._render_live_playback_overlays(result.tl_sec)
         if not self._prime_audio_tracks(result.tl_sec):

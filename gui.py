@@ -1110,6 +1110,8 @@ class SongCoverApp(
         self.video_branding_config.setdefault("video_pan_y", 0.0)
         self.video_branding_config.setdefault("video_flip_h", False)
         self.video_branding_config.setdefault("video_clamp_edges", True)
+        self.video_branding_config.setdefault("video_keyframes", [])
+        self.video_branding_config.setdefault("video_kf_ease", "smooth")
 
         self.trim_aspect_var = tk.StringVar(value=self.video_branding_config.get("aspect_ratio", "original"))
         self.trim_burn_subs_var = tk.BooleanVar(value=False)
@@ -3065,6 +3067,64 @@ class SongCoverApp(
         )
         self.chk_vid_clamp.pack(side="left")
 
+        # Keyframes Row (DaVinci Resolve Style: Prev ◀ | Diamond ◆ | Next ▶ | Ease | Clear)
+        kf_row = ttk.Frame(self.xf_group)
+        kf_row.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+        self.lbl_kf_title = ttk.Label(kf_row, text="◆ نقاط الزوم:" if is_ar else "◆ Keyframes:")
+        self.lbl_kf_title.pack(side="left", padx=(0, 4))
+
+        self.btn_xf_kf_prev = ttk.Button(
+            kf_row, text="◀", width=2, style="Player.TButton",
+            command=lambda: self._jump_transform_keyframe(-1),
+        )
+        self.btn_xf_kf_prev.pack(side="left", padx=1)
+
+        self.btn_xf_kf_toggle = tk.Button(
+            kf_row,
+            text="◇",
+            width=3,
+            bg="#21262d",
+            fg="#8b949e",
+            activebackground="#30363d",
+            activeforeground="#ffffff",
+            relief="flat",
+            bd=1,
+            font=("Segoe UI", 10, "bold"),
+            cursor="hand2",
+            command=self._toggle_transform_keyframe,
+        )
+        self.btn_xf_kf_toggle.pack(side="left", padx=1)
+
+        self.btn_xf_kf_next = ttk.Button(
+            kf_row, text="▶", width=2, style="Player.TButton",
+            command=lambda: self._jump_transform_keyframe(1),
+        )
+        self.btn_xf_kf_next.pack(side="left", padx=1)
+
+        self.lbl_xf_kf_info = ttk.Label(kf_row, text="0 نقطة" if is_ar else "0 KF", font=("Consolas", 8, "bold"))
+        self.lbl_xf_kf_info.pack(side="left", padx=(4, 4))
+
+        self.btn_xf_kf_ease = ttk.Button(
+            kf_row,
+            text="🌊 ناعم" if is_ar else "🌊 Smooth",
+            width=8,
+            style="Player.TButton",
+            command=self._toggle_keyframe_ease,
+        )
+        self.btn_xf_kf_ease.pack(side="left", padx=2)
+
+        self.btn_xf_kf_clear = ttk.Button(
+            kf_row, text="🗑️", width=3, style="Player.TButton",
+            command=self._clear_transform_keyframes,
+        )
+        self.btn_xf_kf_clear.pack(side="right", padx=1)
+
+        add_tooltip(self.btn_xf_kf_toggle, "إضافة أو حذف نقطة حركة (Keyframe) للزوم والموضع عند موضع المؤشر الحالي", "Add or Remove Transform Keyframe at Playhead", app=self)
+        add_tooltip(self.btn_xf_kf_prev, "الانتقال لنقطة الحركة السابقة", "Jump to Previous Keyframe", app=self)
+        add_tooltip(self.btn_xf_kf_next, "الانتقال لنقطة الحركة التالية", "Jump to Next Keyframe", app=self)
+        add_tooltip(self.btn_xf_kf_ease, "تبديل نعومة الحركة بين ناعم (Smooth) وخطي (Linear)", "Toggle Keyframe Interpolation (Smooth / Linear)", app=self)
+        add_tooltip(self.btn_xf_kf_clear, "مسح جميع نقاط الحركة والعودة لوضع ثابت", "Clear All Transform Keyframes", app=self)
+
         # Selected V1 Clip Timing, Gap Position, Speed & Volume (Numeric Spinboxes!)
         self.clip_fx_group = ttk.LabelFrame(
             self.ctx_frame_video,
@@ -4647,6 +4707,10 @@ class SongCoverApp(
             self.chk_vid_flip.configure(text="⇄ عكس أفقي" if is_ar else "⇄ Flip H")
         if hasattr(self, "chk_vid_clamp"):
             self.chk_vid_clamp.configure(text="🧲 منع الحواف السوداء" if is_ar else "🧲 Clamp Edges")
+        if hasattr(self, "lbl_kf_title"):
+            self.lbl_kf_title.configure(text="◆ نقاط الزوم:" if is_ar else "◆ Keyframes:")
+        if hasattr(self, "_sync_transform_sliders_from_state"):
+            self._sync_transform_sliders_from_state()
         if hasattr(self, "clip_fx_group"):
             self.clip_fx_group.configure(text="🎞️ المقطع المحدد: المكان، القص، السرعة، والصوت" if is_ar else "🎞️ Selected Clip: Position, In/Out, Speed & Vol")
         if hasattr(self, "lbl_clip_tl_pos"):
@@ -5899,7 +5963,7 @@ class SongCoverApp(
                 except Exception:
                     pass
             self.studio_live_preview_mode = False
-            self._show_studio_canvas()
+            self._show_studio_canvas(preserve_mode=True)
             if source_changed or self._cached_player_frame is None:
                 self._request_fast_preview_frame(0.0, force=True)
             else:
@@ -8048,19 +8112,19 @@ class SongCoverApp(
             sp_row.columnconfigure(1, weight=1)
             sp_row.columnconfigure(4, weight=1)
 
-            draft_lsp_var = tk.DoubleVar(value=1.0)
-            draft_lsp_str = tk.StringVar(value="1.00")
+            draft_lsp_var = tk.DoubleVar(value=1.35)
+            draft_lsp_str = tk.StringVar(value="1.35")
             ttk.Label(sp_row, text="سطور:" if is_ar else "Line:").grid(row=0, column=0, sticky="w", padx=(0, 2))
-            lsp_sl = ttk.Scale(sp_row, from_=0.5, to=3.0, value=1.0, orient="horizontal", command=lambda v: (draft_lsp_var.set(round(float(v), 2)), draft_lsp_str.set(f"{float(v):.2f}")))
+            lsp_sl = ttk.Scale(sp_row, from_=0.5, to=6.0, value=1.35, orient="horizontal", command=lambda v: (draft_lsp_var.set(round(float(v), 2)), draft_lsp_str.set(f"{float(v):.2f}")))
             lsp_sl.grid(row=0, column=1, sticky="ew", padx=(1, 2))
             def _on_draft_lsp_spin(*_a):
                 try:
-                    val = max(0.5, min(3.0, float(draft_lsp_str.get().strip())))
+                    val = max(0.5, min(6.0, float(draft_lsp_str.get().strip())))
                     draft_lsp_var.set(val)
                     lsp_sl.set(val)
                 except ValueError:
                     pass
-            sp_lsp = tk.Spinbox(sp_row, from_=0.5, to=3.0, increment=0.1, format="%.2f", textvariable=draft_lsp_str, width=4, font=("Consolas", 8), command=_on_draft_lsp_spin)
+            sp_lsp = tk.Spinbox(sp_row, from_=0.5, to=6.0, increment=0.1, format="%.2f", textvariable=draft_lsp_str, width=4, font=("Consolas", 8), command=_on_draft_lsp_spin)
             sp_lsp.grid(row=0, column=2, sticky="w", padx=(0, 4))
             sp_lsp.bind("<Return>", _on_draft_lsp_spin)
 
@@ -8462,18 +8526,18 @@ class SongCoverApp(
                 lsp_var.set(f"{fv:.2f}")
                 self._overlay_pil_cache.clear()
                 self._render_player_studio_canvas()
-            lsp_sl = ttk.Scale(sp_row, from_=0.5, to=3.0, value=cur_lsp, orient="horizontal", command=_on_lsp)
+            lsp_sl = ttk.Scale(sp_row, from_=0.5, to=6.0, value=cur_lsp, orient="horizontal", command=_on_lsp)
             lsp_sl.grid(row=0, column=1, sticky="ew", padx=(1, 2))
             def _on_lsp_spin(*_a):
                 try:
-                    fv = max(0.5, min(3.0, float(lsp_var.get().strip())))
+                    fv = max(0.5, min(6.0, float(lsp_var.get().strip())))
                     item["line_spacing"] = round(fv, 2)
                     lsp_sl.set(fv)
                     self._overlay_pil_cache.clear()
                     self._render_player_studio_canvas()
                 except ValueError:
                     pass
-            sp_lsp = tk.Spinbox(sp_row, from_=0.5, to=3.0, increment=0.1, format="%.2f", textvariable=lsp_var, width=4, font=("Consolas", 8), command=_on_lsp_spin)
+            sp_lsp = tk.Spinbox(sp_row, from_=0.5, to=6.0, increment=0.1, format="%.2f", textvariable=lsp_var, width=4, font=("Consolas", 8), command=_on_lsp_spin)
             sp_lsp.grid(row=0, column=2, sticky="w", padx=(0, 4))
             sp_lsp.bind("<Return>", _on_lsp_spin)
 
@@ -10577,6 +10641,58 @@ class SongCoverApp(
             self.davinci_timeline.split_at_playhead()
             return "break"
 
+    def _handle_studio_arrow_key(self, event):
+        widget = getattr(event, "widget", None)
+        if self._is_active_typing_widget(widget):
+            return None
+        try:
+            focused = self.focus_get()
+            if self._is_active_typing_widget(focused):
+                return None
+        except Exception:
+            pass
+        if not (hasattr(self, "davinci_timeline") and self.davinci_timeline.winfo_ismapped()):
+            return None
+
+        k = (getattr(event, "keysym", "") or "").lower()
+        kc = getattr(event, "keycode", 0)
+        if not ((k in ("up", "down", "left", "right")) or (kc in (38, 40, 37, 39))):
+            return None
+
+        state = getattr(event, "state", 0)
+        ctrl_held = bool(state & 0x0004)
+        shift_held = bool(state & 0x0001)
+        alt_held = bool(state & 0x20000) if sys.platform.startswith("win") else bool(state & 0x0008)
+
+        # If an overlay (V2/V3/V4) is selected, nudge its (x, y) position
+        if alt_held:
+            step = 0.05
+        elif shift_held:
+            step = 0.02
+        elif ctrl_held:
+            step = 0.002
+        else:
+            step = 0.005
+        dx = -step if (k == "left" or kc == 37) else (step if (k == "right" or kc == 39) else 0.0)
+        dy = -step if (k == "up" or kc == 38) else (step if (k == "down" or kc == 40) else 0.0)
+        if self._nudge_selected_element(dx, dy):
+            return "break"
+
+        # When standing on video/audio clip or timeline, Left/Right seeks playhead
+        if k in ("left", "right") or kc in (37, 39):
+            if alt_held:
+                seek_step = 10.0
+            elif shift_held:
+                seek_step = 5.0
+            elif ctrl_held:
+                seek_step = 0.1
+            else:
+                seek_step = 1.0
+            delta = -seek_step if (k == "left" or kc == 37) else seek_step
+            self.seek_relative(delta)
+            return "break"
+        return None
+
     def _bind_studio_shortcuts(self):
         def _on_key(event):
             widget = getattr(event, "widget", None)
@@ -10616,26 +10732,15 @@ class SongCoverApp(
                 # Split at playhead: Ctrl + B
                 if is_b_key:
                     return self._handle_split_at_playhead_shortcut(event)
-                # Fine-nudge with Ctrl + Arrow (0.001 step)
+                # Fine-nudge overlay (0.001) or fine-seek video (0.1s) with Ctrl + Arrow
                 if in_player_tab and ((k in ("up", "down", "left", "right")) or (kc in (38, 40, 37, 39))):
-                    dx = -0.001 if (k == "left" or kc == 37) else (0.001 if (k == "right" or kc == 39) else 0.0)
-                    dy = -0.001 if (k == "up" or kc == 38) else (0.001 if (k == "down" or kc == 40) else 0.0)
-                    if self._nudge_selected_element(dx, dy):
+                    if self._handle_studio_arrow_key(event) == "break":
                         return "break"
                 return
 
-            # Arrow key movement: if an overlay (text, logo, icon, badge) is selected, nudge it
+            # Arrow key movement: nudge overlay if selected, otherwise seek timeline playhead
             if in_player_tab and ((k in ("up", "down", "left", "right")) or (kc in (38, 40, 37, 39))):
-                step = 0.02 if shift_held else 0.005
-                dx = -step if (k == "left" or kc == 37) else (step if (k == "right" or kc == 39) else 0.0)
-                dy = -step if (k == "up" or kc == 38) else (step if (k == "down" or kc == 40) else 0.0)
-                if self._nudge_selected_element(dx, dy):
-                    return "break"
-                if k == "left" or kc == 37:
-                    self.seek_relative(-5.0 if shift_held else -1.0)
-                    return "break"
-                elif k == "right" or kc == 39:
-                    self.seek_relative(5.0 if shift_held else 1.0)
+                if self._handle_studio_arrow_key(event) == "break":
                     return "break"
 
             if k == "space" or kc == 32:
@@ -10714,6 +10819,14 @@ class SongCoverApp(
         for seq in ("<Control-y>", "<Control-Y>", "<Control-Key-89>", "<Control-Shift-z>", "<Control-Shift-Z>"):
             try:
                 self.bind_all(seq, self._handle_redo_event)
+            except Exception:
+                pass
+        for seq in (
+            "<Control-Left>", "<Control-Right>", "<Control-Up>", "<Control-Down>",
+            "<Control-Key-Left>", "<Control-Key-Right>", "<Control-Key-Up>", "<Control-Key-Down>",
+        ):
+            try:
+                self.bind_all(seq, self._handle_studio_arrow_key)
             except Exception:
                 pass
 

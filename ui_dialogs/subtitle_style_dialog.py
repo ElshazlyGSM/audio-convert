@@ -33,7 +33,10 @@ class SubtitleStyleDialog(tk.Toplevel):
         except Exception:
             pass
         curated_fonts = [
-            "Segoe UI", "Arial", "Cairo", "Tahoma", "Calibri", "Impact",
+            "Cairo", "Alexandria", "IBM Plex Sans Arabic", "Almarai",
+            "Readex Pro", "Tajawal", "Lalezar", "Noto Kufi Arabic",
+            "Amiri", "Noto Naskh Arabic", "Aref Ruqaa",
+            "Segoe UI", "Arial", "Tahoma", "Calibri", "Impact",
             "Times New Roman", "Comic Sans MS", "Verdana", "Trebuchet MS",
             "Dubai", "Traditional Arabic"
         ]

@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('app_icon.ico', '.'), ('app_icon.png', '.')]
+datas = [('app_icon.ico', '.'), ('app_icon.png', '.'), ('fonts', 'fonts')]
 binaries = [('E:\\Songs\\tools\\ffmpeg-essentials\\ffmpeg-8.1.2-essentials_build\\bin\\ffmpeg.exe', '.'), ('E:\\Songs\\tools\\ffmpeg-essentials\\ffmpeg-8.1.2-essentials_build\\bin\\ffprobe.exe', '.')]
 hiddenimports = []
 binaries += [('tools/mpv/libmpv-2.dll', '.')]
