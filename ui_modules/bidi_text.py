@@ -113,6 +113,9 @@ class BidiCanvasText(tk.Frame):
         self.canvas.bind("<<Paste>>", lambda _e: self._paste_from_clipboard())
         self.canvas.bind("<<Copy>>", lambda _e: self._copy_to_clipboard())
         self.canvas.bind("<<Cut>>", lambda _e: self._cut_to_clipboard())
+        self.bind("<<Paste>>", lambda _e: self._paste_from_clipboard())
+        self.bind("<<Copy>>", lambda _e: self._copy_to_clipboard())
+        self.bind("<<Cut>>", lambda _e: self._cut_to_clipboard())
         self.canvas.bind("<Button-3>", self._show_context_menu)
 
         if is_dark is not None:
@@ -701,6 +704,10 @@ class BidiCanvasText(tk.Frame):
 
     def _show_context_menu(self, event):
         """Displays rich right-click context menu (Cut, Copy, Paste, Select All)."""
+        try:
+            self.canvas.focus_set()
+        except Exception:
+            pass
         menu = tk.Menu(self.canvas, tearoff=0)
         has_sel = bool(self._get_normalized_selection())
         has_clip = False

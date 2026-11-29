@@ -2187,11 +2187,13 @@ class SongCoverApp(
         )
 
         # Keyboard Shortcuts (F12, Escape, F11, Ctrl+F; Ctrl+S/O/Z/Y/B/D handled layout-independently in _bind_studio_shortcuts)
-        self.bind("<F12>", lambda _e: self.capture_current_frame_snapshot(), add="+")
-        self.bind("<Escape>", lambda _e: self._handle_app_escape(), add="+")
-        self.bind("<F11>", lambda _e: self.toggle_video_size(), add="+")
+        self.bind("<F12>", lambda _e: None if getattr(self, "_export_ui_locked", False) else self.capture_current_frame_snapshot(), add="+")
+        self.bind("<Escape>", lambda _e: None if getattr(self, "_export_ui_locked", False) else self._handle_app_escape(), add="+")
+        self.bind("<F11>", lambda _e: None if getattr(self, "_export_ui_locked", False) else self.toggle_video_size(), add="+")
 
         def _handle_ctrl_f(event):
+            if getattr(self, "_export_ui_locked", False):
+                return "break"
             kc = getattr(event, "keycode", 0)
             ks = (event.keysym or "").lower()
             if kc == 70 or ks in ("f", "arabic_beh", "beh", "\u0628"):
@@ -2997,6 +2999,7 @@ class SongCoverApp(
         )
         self.vid_zoom_scale.grid(row=1, column=2, sticky="ew", padx=4)
         self._enable_scale_jump(self.vid_zoom_scale)
+        self.vid_zoom_scale.bind("<ButtonRelease-1>", self._reset_transform_undo_debounce, add="+")
         self.vid_zoom_spin_var = tk.StringVar(value="100")
         self.vid_zoom_spin = tk.Spinbox(
             self.xf_group,
@@ -3030,6 +3033,7 @@ class SongCoverApp(
         )
         self.vid_panx_scale.grid(row=2, column=2, sticky="ew", padx=4, pady=1)
         self._enable_scale_jump(self.vid_panx_scale)
+        self.vid_panx_scale.bind("<ButtonRelease-1>", self._reset_transform_undo_debounce, add="+")
         self.vid_panx_spin_var = tk.StringVar(value="0")
         self.vid_panx_spin = tk.Spinbox(
             self.xf_group,
@@ -3063,6 +3067,7 @@ class SongCoverApp(
         )
         self.vid_pany_scale.grid(row=3, column=2, sticky="ew", padx=4, pady=1)
         self._enable_scale_jump(self.vid_pany_scale)
+        self.vid_pany_scale.bind("<ButtonRelease-1>", self._reset_transform_undo_debounce, add="+")
         self.vid_pany_spin_var = tk.StringVar(value="0")
         self.vid_pany_spin = tk.Spinbox(
             self.xf_group,
@@ -3096,6 +3101,7 @@ class SongCoverApp(
         )
         self.vid_rot_scale.grid(row=4, column=2, sticky="ew", padx=4, pady=1)
         self._enable_scale_jump(self.vid_rot_scale)
+        self.vid_rot_scale.bind("<ButtonRelease-1>", self._reset_transform_undo_debounce, add="+")
         self.vid_rot_spin_var = tk.StringVar(value="0")
         self.vid_rot_spin = tk.Spinbox(
             self.xf_group,
@@ -4110,6 +4116,99 @@ class SongCoverApp(
         )
         self.rdo_scope_sep.grid(row=0, column=2, sticky="w", padx=(4, 2))
 
+        # Sub-row for selecting specific clips or range when exporting separately
+        self.exp_clip_filter_frame = ttk.Frame(exp_scope_group)
+        self.exp_clip_filter_frame.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(3, 0))
+        self.exp_clip_filter_frame.columnconfigure(3, weight=1)
+
+        self.export_clip_filter_mode_var = tk.StringVar(value="all")
+        self.export_clip_range_from_var = tk.StringVar(value="1")
+        self.export_clip_range_to_var = tk.StringVar(value="1")
+        self.export_clip_custom_list_var = tk.StringVar(value="")
+
+        self.rdo_clip_filter_all = ttk.Radiobutton(
+            self.exp_clip_filter_frame,
+            text="كل المقاطع" if is_ar else "All Clips",
+            variable=self.export_clip_filter_mode_var,
+            value="all",
+            command=self._on_export_clip_filter_changed,
+        )
+        self.rdo_clip_filter_all.grid(row=0, column=0, sticky="w", padx=(2, 6))
+
+        self.rdo_clip_filter_range = ttk.Radiobutton(
+            self.exp_clip_filter_frame,
+            text="نطاق (من - إلى)" if is_ar else "Range (From - To)",
+            variable=self.export_clip_filter_mode_var,
+            value="range",
+            command=self._on_export_clip_filter_changed,
+        )
+        self.rdo_clip_filter_range.grid(row=0, column=1, sticky="w", padx=(2, 6))
+
+        self.rdo_clip_filter_custom = ttk.Radiobutton(
+            self.exp_clip_filter_frame,
+            text="مقاطع محددة" if is_ar else "Specific Clips",
+            variable=self.export_clip_filter_mode_var,
+            value="custom",
+            command=self._on_export_clip_filter_changed,
+        )
+        self.rdo_clip_filter_custom.grid(row=0, column=2, sticky="w", padx=(2, 4))
+
+        # Range inputs sub-frame
+        self.exp_clip_range_box = ttk.Frame(self.exp_clip_filter_frame)
+        self.exp_clip_range_box.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(4, 0), padx=4)
+        ttk.Label(self.exp_clip_range_box, text="من مقطع:" if is_ar else "From clip:").pack(side="left", padx=(0, 4))
+        self.spin_exp_range_from = ttk.Spinbox(
+            self.exp_clip_range_box,
+            from_=1,
+            to=9999,
+            width=5,
+            textvariable=self.export_clip_range_from_var,
+            command=self._on_export_clip_filter_inputs_changed,
+        )
+        self.spin_exp_range_from.pack(side="left", padx=(0, 10))
+        ttk.Label(self.exp_clip_range_box, text="إلى مقطع:" if is_ar else "To clip:").pack(side="left", padx=(0, 4))
+        self.spin_exp_range_to = ttk.Spinbox(
+            self.exp_clip_range_box,
+            from_=1,
+            to=9999,
+            width=5,
+            textvariable=self.export_clip_range_to_var,
+            command=self._on_export_clip_filter_inputs_changed,
+        )
+        self.spin_exp_range_to.pack(side="left", padx=(0, 8))
+        self.lbl_exp_range_hint = ttk.Label(
+            self.exp_clip_range_box,
+            text="",
+            font=("Segoe UI", 8, "italic"),
+        )
+        self.lbl_exp_range_hint.pack(side="left", padx=(4, 0))
+
+        # Custom clips inputs sub-frame
+        self.exp_clip_custom_box = ttk.Frame(self.exp_clip_filter_frame)
+        self.exp_clip_custom_box.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(4, 0), padx=4)
+        self.exp_clip_custom_box.columnconfigure(1, weight=1)
+        ttk.Label(self.exp_clip_custom_box, text="أرقام المقاطع:" if is_ar else "Clip numbers:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        self.entry_exp_custom_clips = ttk.Entry(
+            self.exp_clip_custom_box,
+            textvariable=self.export_clip_custom_list_var,
+        )
+        self.entry_exp_custom_clips.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+        self.btn_pick_export_clips = ttk.Button(
+            self.exp_clip_custom_box,
+            text="☑️ اختيار من القائمة..." if is_ar else "☑️ Pick Clips...",
+            command=self._open_export_clip_picker_dialog,
+        )
+        self.btn_pick_export_clips.grid(row=0, column=2, sticky="e")
+
+        self.export_clip_range_from_var.trace_add("write", lambda *_: self._on_export_clip_filter_inputs_changed())
+        self.export_clip_range_to_var.trace_add("write", lambda *_: self._on_export_clip_filter_inputs_changed())
+        self.export_clip_custom_list_var.trace_add("write", lambda *_: self._on_export_clip_filter_inputs_changed())
+
+        # Initially hidden until "separate" scope is chosen
+        self.exp_clip_range_box.grid_remove()
+        self.exp_clip_custom_box.grid_remove()
+        self.exp_clip_filter_frame.grid_remove()
+
         exp_checks = ttk.LabelFrame(
             self.ctx_frame_export,
             text="🎛️ التعديلات المختارة للتصدير" if is_ar else "🎛️ Selective Edits to Export",
@@ -4207,14 +4306,26 @@ class SongCoverApp(
 
         self._refresh_modular_export_combos()
 
-        # Automatic PC Shutdown Checkbox
+        # Post-Export Actions Row (Open Output Folder + Automatic PC Shutdown)
+        post_export_row = ttk.Frame(self.ctx_frame_export)
+        post_export_row.grid(row=6, column=0, sticky="ew", padx=4, pady=(2, 2))
+        post_export_row.columnconfigure(0, weight=1)
+        post_export_row.columnconfigure(1, weight=1)
+
+        self.chk_open_output_after_export = ttk.Checkbutton(
+            post_export_row,
+            text="📂 " + ("فتح المجلد بعد التصدير" if is_ar else "Open folder when done"),
+            variable=self.open_output_var,
+        )
+        self.chk_open_output_after_export.grid(row=0, column=0, sticky="w", padx=(0, 6))
+
         self.shutdown_after_export_var = tk.BooleanVar(value=False)
         self.chk_shutdown_after_export = ttk.Checkbutton(
-            self.ctx_frame_export,
-            text="🔌 " + ("إيقاف تشغيل الكمبيوتر تلقائياً بعد اكتمال التصدير" if is_ar else "Shutdown PC automatically when export completes"),
+            post_export_row,
+            text="🔌 " + ("إيقاف التشغيل بعد التصدير" if is_ar else "Shutdown PC when done"),
             variable=self.shutdown_after_export_var,
         )
-        self.chk_shutdown_after_export.grid(row=6, column=0, sticky="w", padx=4, pady=(2, 2))
+        self.chk_shutdown_after_export.grid(row=0, column=1, sticky="w")
 
         self.master_export_summary_label = ttk.Label(
             self.ctx_frame_export,
@@ -4742,9 +4853,13 @@ class SongCoverApp(
             self.rdo_scope_all.configure(text="🎬 كامل المشروع (فيديو مدمج)" if is_ar else "🎬 Full Sequence (Single Video)")
             self.rdo_scope_sel.configure(text="🎞️ المقطع المحدد فقط" if is_ar else "🎞️ Selected Clip Only")
             self.rdo_scope_sep.configure(text="📂 كل مقطع في ملف منفصل" if is_ar else "📂 Each Clip Separately")
+        if hasattr(self, "chk_open_output_after_export"):
+            self.chk_open_output_after_export.configure(
+                text="📂 " + ("فتح المجلد بعد التصدير" if is_ar else "Open folder when done")
+            )
         if hasattr(self, "chk_shutdown_after_export"):
             self.chk_shutdown_after_export.configure(
-                text="🔌 " + ("إيقاف تشغيل الكمبيوتر تلقائياً بعد اكتمال التصدير" if is_ar else "Shutdown PC automatically when export completes")
+                text="🔌 " + ("إيقاف التشغيل بعد التصدير" if is_ar else "Shutdown PC when done")
             )
         if hasattr(self, "btn_cancel_progress"):
             self.btn_cancel_progress.configure(text="🛑 إلغاء" if is_ar else "🛑 Cancel")
@@ -5353,13 +5468,20 @@ class SongCoverApp(
                 entry.icursor("end")
 
         def show_menu(event):
+            try:
+                entry.focus_set()
+            except Exception:
+                pass
             menu = tk.Menu(entry, tearoff=False)
             menu.add_command(label=self.text("cut"), command=lambda: entry.event_generate("<<Cut>>"))
             menu.add_command(label=self.text("copy"), command=lambda: entry.event_generate("<<Copy>>"))
             menu.add_command(label=self.text("paste"), command=lambda: entry.event_generate("<<Paste>>"))
             menu.add_separator()
             menu.add_command(label=self.text("select_all"), command=_select_all_entry)
-            menu.tk_popup(event.x_root, event.y_root)
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
 
         entry.bind("<Button-3>", show_menu)
 
@@ -5374,6 +5496,10 @@ class SongCoverApp(
         entry.bind("<KeyPress>", _on_entry_key, add=True)
 
     def _attach_text_context_menu(self, widget):
+        if getattr(widget, "_is_bidi_text", False):
+            # BidiCanvasText already binds its own rich right-click menu and Ctrl shortcuts on self.canvas.
+            return
+
         is_ar = (getattr(self, "language_var", None) and self.language_var.get() == "العربية")
 
         def _do_select_all():
@@ -5393,13 +5519,20 @@ class SongCoverApp(
                 widget.icursor("end")
 
         def show_menu(event):
+            try:
+                widget.focus_set()
+            except Exception:
+                pass
             menu = tk.Menu(widget, tearoff=False)
             menu.add_command(label=self.text("cut"), command=lambda: widget.event_generate("<<Cut>>"))
             menu.add_command(label=self.text("copy"), command=lambda: widget.event_generate("<<Copy>>"))
             menu.add_command(label=self.text("paste"), command=lambda: widget.event_generate("<<Paste>>"))
             menu.add_separator()
             menu.add_command(label=self.text("select_all"), command=_do_select_all)
-            menu.tk_popup(event.x_root, event.y_root)
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
 
         widget.bind("<Button-3>", show_menu)
         if hasattr(widget, "canvas"):
@@ -5617,6 +5750,10 @@ class SongCoverApp(
             return
         try:
             selected_tab = self.notebook.select()
+            if getattr(self, "_export_ui_locked", False):
+                if selected_tab != str(self.tab_player):
+                    self.notebook.select(self.tab_player)
+                return
             if selected_tab == str(self.tab_player):
                 if getattr(self, "studio_live_preview_mode", True):
                     self._show_studio_canvas()
@@ -6359,6 +6496,7 @@ class SongCoverApp(
     def _on_vid_transform_toggle(self):
         if getattr(self, "_updating_xf_ui", False):
             return
+        self.push_app_undo("تعديل خيارات إطار الفيديو", "Toggle Video Transform Option")
         self._ready_composed_video = None
         self._set_effective_video_transform(
             flip_h=bool(self.vid_flip_var.get()),
@@ -9332,9 +9470,9 @@ class SongCoverApp(
             p = Path(path).resolve()
             p.mkdir(parents=True, exist_ok=True)
             if sys.platform.startswith("win"):
-                os.startfile(p)
+                os.startfile(str(p))
             else:
-                subprocess.Popen(["xdg-open", str(p)])
+                subprocess.Popen(["xdg-open", str(p)], _show_window=True)
         except Exception as ex:
             logger.warning(f"Failed to open folder {path}: {ex}")
 
@@ -9343,6 +9481,7 @@ class SongCoverApp(
         Reveals exported file or folder in File Explorer / system file manager.
         Selects the exported file if available, or opens the target directory.
         """
+        t_dir = None
         try:
             t_dir = target_dir or getattr(self, "_last_exported_dir", None) or self.output_dir
             if not t_dir and getattr(self, "input_path", None):
@@ -9354,7 +9493,9 @@ class SongCoverApp(
                     l_path = Path(l_file).resolve()
                     if l_path.is_file():
                         if sys.platform.startswith("win"):
-                            subprocess.Popen(["explorer.exe", f"/select,{str(l_path)}"])
+                            # Must pass _show_window=True because subprocess.Popen is wrapped with _NoWindowPopen (SW_HIDE)
+                            # Pass a command string so explorer.exe receives /select,"<path>" without list2cmdline quoting /select,
+                            subprocess.Popen(f'explorer.exe /select,"{str(l_path)}"', _show_window=True)
                             opened = True
                         if not t_dir:
                             t_dir = l_path.parent
@@ -9381,6 +9522,9 @@ class SongCoverApp(
         self.active_operation = operation
         self.active_operation_button = button
         self._master_export_rendering = False
+        self._last_exported_file = None
+        self._last_exported_dir = None
+        self._last_batch_count = None
         now = time.monotonic()
         self.run_started_at = now
         self._completed_file_durations = []
@@ -10268,6 +10412,7 @@ class SongCoverApp(
                 self.progress.configure(value=self.progress.cget("maximum"))
             except Exception:
                 pass
+        self._set_export_lock(False)
         self._set_busy(False)
         self.status_var.set(status)
 
@@ -10360,8 +10505,113 @@ class SongCoverApp(
     def _finish_fetch_youtube_formats(self):
         self._restore_operation_buttons()
         self.progress.stop()
+        self._set_export_lock(False)
         self._set_busy(False)
         self.status_var.set(self.text("youtube_ready") if self.youtube_formats else self.text("youtube_no_formats"))
+
+    def _set_export_lock(self, locked: bool):
+        """Locks the entire UI to the Export screen while an export is running, leaving only Cancel active."""
+        self._export_ui_locked = bool(locked)
+        if not hasattr(self, "_export_locked_widget_states"):
+            self._export_locked_widget_states = {}
+        if not hasattr(self, "_export_locked_bindtags"):
+            self._export_locked_bindtags = {}
+
+        if locked:
+            if not getattr(self, "_export_lock_class_bound", False):
+                self._export_lock_class_bound = True
+                for seq in (
+                    "<Button>", "<ButtonPress>", "<ButtonRelease>", "<Double-Button>",
+                    "<B1-Motion>", "<Motion>", "<MouseWheel>", "<Button-4>", "<Button-5>",
+                    "<KeyPress>", "<KeyRelease>",
+                ):
+                    self.bind_class("ExportLocked", seq, lambda _e: "break")
+
+            if hasattr(self, "notebook") and hasattr(self, "tab_player"):
+                try:
+                    self.notebook.select(self.tab_player)
+                except Exception:
+                    pass
+                for tab_id in self.notebook.tabs():
+                    if tab_id != str(self.tab_player):
+                        try:
+                            self.notebook.tab(tab_id, state="disabled")
+                        except Exception:
+                            pass
+
+            if hasattr(self, "_show_inspector_context") and getattr(self, "active_inspector_context", None) != "export":
+                try:
+                    self._show_inspector_context("export")
+                except Exception:
+                    pass
+
+            for surface_attr in ("player_canvas", "davinci_timeline", "top_h_paned", "nle_v_paned", "inspector_canvas"):
+                w = getattr(self, surface_attr, None)
+                if w is not None:
+                    try:
+                        if w.winfo_exists() and w not in self._export_locked_bindtags:
+                            orig_tags = w.bindtags()
+                            self._export_locked_bindtags[w] = orig_tags
+                            if "ExportLocked" not in orig_tags:
+                                w.bindtags(("ExportLocked",) + orig_tags)
+                    except Exception:
+                        pass
+
+            exempt = {
+                getattr(self, "btn_master_export", None),
+                getattr(self, "btn_cancel_progress", None),
+            }
+            interactive_types = (
+                tk.Button, ttk.Button,
+                tk.Checkbutton, ttk.Checkbutton,
+                tk.Radiobutton, ttk.Radiobutton,
+                ttk.Combobox,
+                tk.Entry, ttk.Entry,
+                tk.Spinbox, ttk.Spinbox,
+                tk.Scale, ttk.Scale,
+                tk.Listbox, ttk.Treeview,
+                tk.Menubutton, ttk.Menubutton,
+            )
+
+            def _lock_tree(parent):
+                for child in parent.winfo_children():
+                    if child in exempt:
+                        continue
+                    if isinstance(child, interactive_types):
+                        try:
+                            cur_state = str(child.cget("state"))
+                            if child not in self._export_locked_widget_states:
+                                self._export_locked_widget_states[child] = cur_state
+                            if cur_state != "disabled":
+                                child.configure(state="disabled")
+                        except Exception:
+                            pass
+                    _lock_tree(child)
+
+            _lock_tree(self)
+        else:
+            if hasattr(self, "notebook"):
+                for tab_id in self.notebook.tabs():
+                    try:
+                        self.notebook.tab(tab_id, state="normal")
+                    except Exception:
+                        pass
+
+            for w, orig_tags in list(self._export_locked_bindtags.items()):
+                try:
+                    if w.winfo_exists():
+                        w.bindtags(orig_tags)
+                except Exception:
+                    pass
+            self._export_locked_bindtags.clear()
+
+            for w, prev_state in list(self._export_locked_widget_states.items()):
+                try:
+                    if w.winfo_exists():
+                        w.configure(state=prev_state)
+                except Exception:
+                    pass
+            self._export_locked_widget_states.clear()
 
     def _set_busy(self, busy):
         widget_state = "disabled" if busy else "normal"
@@ -10808,6 +11058,8 @@ class SongCoverApp(
 
     def _bind_studio_shortcuts(self):
         def _on_key(event):
+            if getattr(self, "_export_ui_locked", False):
+                return "break"
             widget = getattr(event, "widget", None)
             if self._is_active_typing_widget(widget):
                 return

@@ -10,9 +10,9 @@ import threading
 import time
 from pathlib import Path
 import tkinter as tk
-from tkinter import messagebox, filedialog
+from tkinter import messagebox, filedialog, ttk
 
-from video_studio.aspect_ratios import ASPECT_RATIOS
+from video_studio.aspect_ratios import ASPECT_RATIOS, slice_keyframes_for_clip
 from video_studio.color_grading import is_color_neutral
 from video_studio.transitions import get_transition_info
 from video_studio.filter_compositor import get_available_video_encoders
@@ -21,6 +21,54 @@ import convert
 
 class MasterExportMixin:
     """Provides master video and audio export methods for MediaAudioStudioApp."""
+
+    @staticmethod
+    def _propagate_parent_transform_to_subclips(parent_clip: dict, sub_clips_list: list, parent_tl_base: float = 0.0):
+        """Ensures sub_clips inherit parent clip's custom_transform when not individually overridden."""
+        if not isinstance(parent_clip, dict) or not parent_clip.get("custom_transform"):
+            return
+        parent_kfs = list(parent_clip.get("keyframes", []) or [])
+        for sc in sub_clips_list:
+            if sc.get("custom_transform"):
+                continue
+            sc["custom_transform"] = True
+            sc["zoom"] = parent_clip.get("zoom", 1.0)
+            sc["pan_x"] = parent_clip.get("pan_x", 0.0)
+            sc["pan_y"] = parent_clip.get("pan_y", 0.0)
+            sc["rotation"] = parent_clip.get("rotation", 0.0)
+            sc["flip_h"] = bool(parent_clip.get("flip_h", False))
+            if parent_kfs:
+                sc_local_t = max(0.0, float(sc.get("tl_start", 0.0)) - float(parent_tl_base or 0.0))
+                sc_dur = max(0.05, float(sc.get("tl_dur", 0.1) or 0.1))
+                sc_spd = max(0.25, float(sc.get("speed", 1.0) or 1.0))
+                sc["keyframes"] = slice_keyframes_for_clip(parent_kfs, sc_local_t, sc_dur, speed=sc_spd)
+
+    @staticmethod
+    def _resolve_clip_local_video_transform(parent_clip: dict, base_vt: dict, clip_tl_start: float, clip_dur: float) -> dict:
+        """
+        Builds a clip-local video_transform whose global keyframes are sliced to [0, clip_dur]
+        relative to the parent clip's original timeline start.
+        """
+        if isinstance(parent_clip, dict) and parent_clip.get("custom_transform"):
+            return {
+                "zoom": parent_clip.get("zoom", 1.0),
+                "pan_x": parent_clip.get("pan_x", 0.0),
+                "pan_y": parent_clip.get("pan_y", 0.0),
+                "rotation": parent_clip.get("rotation", 0.0),
+                "flip_h": bool(parent_clip.get("flip_h", False)),
+                "clamp_edges": bool((base_vt or {}).get("clamp_edges", True)),
+                "keyframes": list(parent_clip.get("keyframes", []) or []),
+            }
+        local_vt = dict(base_vt or {})
+        global_kfs = local_vt.get("keyframes")
+        if global_kfs:
+            local_vt["keyframes"] = slice_keyframes_for_clip(
+                global_kfs,
+                clip_tl_start=float(clip_tl_start or 0.0),
+                clip_tl_dur=max(0.1, float(clip_dur or 0.1)),
+                speed=1.0,
+            )
+        return local_vt
 
     def _set_all_export_toggles(self, state: bool):
         val = bool(state)
@@ -105,8 +153,285 @@ class MasterExportMixin:
         self._refresh_master_export_summary()
 
     def _on_export_scope_changed(self):
+        self._sync_export_clip_filter_ui()
         self._refresh_master_export_summary()
         self._update_export_name_preview()
+
+    def _sync_export_clip_filter_ui(self):
+        """Show/hide and update the clip-subset controls for separate batch export."""
+        if not hasattr(self, "exp_clip_filter_frame"):
+            return
+        scope = self.export_scope_var.get() if hasattr(self, "export_scope_var") else ""
+        if scope != "separate":
+            self.exp_clip_filter_frame.grid_remove()
+            return
+
+        self.exp_clip_filter_frame.grid()
+        clips = getattr(getattr(self, "nle_project", None), "clips", []) or []
+        total = max(1, len(clips))
+        is_ar = self.language_var.get() == "العربية"
+
+        if hasattr(self, "spin_exp_range_from"):
+            self.spin_exp_range_from.configure(to=total)
+        if hasattr(self, "spin_exp_range_to"):
+            self.spin_exp_range_to.configure(to=total)
+        if hasattr(self, "export_clip_range_to_var"):
+            cur_to = self.export_clip_range_to_var.get().strip()
+            if not cur_to or cur_to == "1" and total > 1 and not getattr(self, "_range_to_user_edited", False):
+                self.export_clip_range_to_var.set(str(total))
+        if hasattr(self, "lbl_exp_range_hint"):
+            self.lbl_exp_range_hint.configure(
+                text=f"(المتاح: 1 إلى {len(clips)})" if is_ar else f"(Available: 1 to {len(clips)})"
+            )
+
+        mode = self.export_clip_filter_mode_var.get() if hasattr(self, "export_clip_filter_mode_var") else "all"
+        if mode == "range":
+            self.exp_clip_range_box.grid()
+            self.exp_clip_custom_box.grid_remove()
+        elif mode == "custom":
+            self.exp_clip_range_box.grid_remove()
+            self.exp_clip_custom_box.grid()
+        else:
+            self.exp_clip_range_box.grid_remove()
+            self.exp_clip_custom_box.grid_remove()
+
+    def _on_export_clip_filter_changed(self):
+        self._sync_export_clip_filter_ui()
+        self._refresh_master_export_summary()
+        self._update_export_name_preview()
+
+    def _on_export_clip_filter_inputs_changed(self):
+        if getattr(self, "_suppress_clip_filter_trace", False):
+            return
+        if hasattr(self, "export_clip_filter_mode_var") and self.export_clip_filter_mode_var.get() == "range":
+            self._range_to_user_edited = True
+        self._refresh_master_export_summary()
+        self._update_export_name_preview()
+
+    @staticmethod
+    def _normalize_clip_number_text(raw: str) -> str:
+        trans = str.maketrans("٠١٢٣٤٥٦٧٨٩،؛", "0123456789,,")
+        return str(raw or "").translate(trans)
+
+    def _resolve_selected_export_clips(self):
+        """Return ([(orig_idx_0based, clip_dict), ...], error_message_or_None)."""
+        clips = getattr(getattr(self, "nle_project", None), "clips", []) or []
+        is_ar = self.language_var.get() == "العربية"
+        if not clips:
+            return [], ("لا توجد مقاطع على التايم لاين." if is_ar else "No clips on timeline.")
+
+        total = len(clips)
+        mode = self.export_clip_filter_mode_var.get() if hasattr(self, "export_clip_filter_mode_var") else "all"
+        if mode == "all":
+            return [(i, cl) for i, cl in enumerate(clips)], None
+
+        if mode == "range":
+            s_raw = self._normalize_clip_number_text(self.export_clip_range_from_var.get()).strip()
+            e_raw = self._normalize_clip_number_text(self.export_clip_range_to_var.get()).strip()
+            if not s_raw.isdigit() or not e_raw.isdigit():
+                return [], ("أدخل أرقاماً صحيحة للنطاق (من - إلى)." if is_ar else "Enter valid numbers for range (From - To).")
+            s_num = int(s_raw)
+            e_num = int(e_raw)
+            if s_num < 1 or e_num > total or s_num > e_num:
+                return [], (
+                    f"النطاق يجب أن يكون بين 1 و {total} (ومن <= إلى)."
+                    if is_ar
+                    else f"Range must be between 1 and {total} (From <= To)."
+                )
+            return [(i, clips[i]) for i in range(s_num - 1, e_num)], None
+
+        # mode == "custom"
+        raw_list = self._normalize_clip_number_text(self.export_clip_custom_list_var.get()).strip()
+        if not raw_list:
+            return [], ("أدخل أرقام المقاطع (مثل: 1, 3, 5) أو اختر من القائمة." if is_ar else "Enter clip numbers (e.g. 1, 3, 5) or pick from list.")
+
+        chosen_indices = []
+        seen = set()
+        tokens = [t.strip() for t in re.split(r"[,\s]+", raw_list) if t.strip()]
+        for tok in tokens:
+            if "-" in tok:
+                parts = tok.split("-")
+                if len(parts) != 2 or not parts[0].strip().isdigit() or not parts[1].strip().isdigit():
+                    return [], (f"صيغة غير صحيحة: '{tok}'" if is_ar else f"Invalid range token: '{tok}'")
+                a, b = int(parts[0].strip()), int(parts[1].strip())
+                if a < 1 or b > total or a > b:
+                    return [], (
+                        f"النطاق '{tok}' خارج حدود المقاطع (1 إلى {total})."
+                        if is_ar
+                        else f"Range '{tok}' is out of bounds (1 to {total})."
+                    )
+                for n in range(a, b + 1):
+                    if (n - 1) not in seen:
+                        seen.add(n - 1)
+                        chosen_indices.append(n - 1)
+            elif tok.isdigit():
+                n = int(tok)
+                if n < 1 or n > total:
+                    return [], (
+                        f"رقم المقطع {n} خارج الحدود (1 إلى {total})."
+                        if is_ar
+                        else f"Clip number {n} is out of bounds (1 to {total})."
+                    )
+                if (n - 1) not in seen:
+                    seen.add(n - 1)
+                    chosen_indices.append(n - 1)
+            else:
+                return [], (f"قيمة غير صالحة: '{tok}'" if is_ar else f"Invalid value: '{tok}'")
+
+        if not chosen_indices:
+            return [], ("لم يتم تحديد أي مقاطع." if is_ar else "No clips selected.")
+        return [(idx, clips[idx]) for idx in chosen_indices], None
+
+    @staticmethod
+    def _format_clip_indices_compact(indices_1based) -> str:
+        """Format sorted 1-based indices into compact string like '1-3, 5, 7-8'."""
+        nums = sorted(set(int(x) for x in indices_1based))
+        if not nums:
+            return ""
+        ranges = []
+        start = prev = nums[0]
+        for n in nums[1:]:
+            if n == prev + 1:
+                prev = n
+            else:
+                ranges.append(f"{start}-{prev}" if start != prev else f"{start}")
+                start = prev = n
+        ranges.append(f"{start}-{prev}" if start != prev else f"{start}")
+        return ", ".join(ranges)
+
+    def _open_export_clip_picker_dialog(self):
+        """Open a checklist dialog allowing the user to pick specific clips to export."""
+        clips = getattr(getattr(self, "nle_project", None), "clips", []) or []
+        is_ar = self.language_var.get() == "العربية"
+        if not clips:
+            messagebox.showwarning(
+                self.text("app_title"),
+                "لا توجد مقاطع على التايم لاين حالياً." if is_ar else "No clips on timeline.",
+            )
+            return
+
+        # Pre-check currently resolved indices if valid, otherwise check all
+        cur_pairs, cur_err = self._resolve_selected_export_clips()
+        if not cur_err and cur_pairs:
+            prechecked = {idx for idx, _ in cur_pairs}
+        else:
+            prechecked = set(range(len(clips)))
+
+        dlg = tk.Toplevel(self)
+        dlg.title("☑️ اختيار المقاطع للتصدير" if is_ar else "☑️ Select Clips to Export")
+        dlg.geometry("480x480")
+        dlg.transient(self)
+        dlg.grab_set()
+        if hasattr(self, "_apply_theme_to_toplevel"):
+            try:
+                self._apply_theme_to_toplevel(dlg)
+            except Exception:
+                pass
+
+        header = ttk.Frame(dlg, padding=(10, 8))
+        header.pack(fill="x")
+        ttk.Label(
+            header,
+            text=f"اختر المقاطع المطلوب تصديرها ({len(clips)} مقطع):" if is_ar else f"Select clips to export ({len(clips)} total):",
+            font=("Segoe UI", 10, "bold"),
+        ).pack(anchor="w")
+
+        quick_bar = ttk.Frame(dlg, padding=(10, 0, 10, 6))
+        quick_bar.pack(fill="x")
+
+        vars_list = []
+
+        def _set_all(val: bool):
+            for v in vars_list:
+                v.set(val)
+
+        def _select_first_n(n: int):
+            for i, v in enumerate(vars_list):
+                v.set(i < n)
+
+        def _invert():
+            for v in vars_list:
+                v.set(not v.get())
+
+        ttk.Button(quick_bar, text="تحديد الكل" if is_ar else "Select All", command=lambda: _set_all(True)).pack(side="left", padx=(0, 4))
+        ttk.Button(quick_bar, text="إلغاء الكل" if is_ar else "Clear All", command=lambda: _set_all(False)).pack(side="left", padx=(0, 4))
+        ttk.Button(quick_bar, text="أول 5" if is_ar else "First 5", command=lambda: _select_first_n(5)).pack(side="left", padx=(0, 4))
+        ttk.Button(quick_bar, text="عكس التحديد" if is_ar else "Invert", command=_invert).pack(side="left")
+
+        list_container = ttk.Frame(dlg, padding=(10, 2))
+        list_container.pack(fill="both", expand=True)
+
+        bg_col = "#161b22" if getattr(self, "dark_mode_var", None) and self.dark_mode_var.get() else "#ffffff"
+        canvas = tk.Canvas(list_container, highlightthickness=0, bg=bg_col)
+        scrollbar = ttk.Scrollbar(list_container, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas)
+        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas_win = canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(canvas_win, width=e.width))
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        def _on_mousewheel(event):
+            canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        canvas.bind("<MouseWheel>", _on_mousewheel)
+
+        for idx, cl in enumerate(clips):
+            var = tk.BooleanVar(value=(idx in prechecked))
+            vars_list.append(var)
+
+            c_title = self._get_clip_custom_name(cl) or self._get_clip_text_export_name(cl, idx)
+            if not c_title:
+                c_title = str(cl.get("name", "")).strip() or (f"مقطع {idx + 1}" if is_ar else f"Clip {idx + 1}")
+            if len(c_title) > 36:
+                c_title = c_title[:35] + "…"
+
+            if cl.get("sub_clips"):
+                s0 = float(cl["sub_clips"][0].get("src_start", 0.0))
+                s1 = float(cl["sub_clips"][-1].get("src_end", 0.0))
+                dur = sum(
+                    float(sc.get("tl_dur", (float(sc["src_end"]) - float(sc["src_start"])) / max(0.25, float(sc.get("speed", 1.0) or 1.0))))
+                    for sc in cl["sub_clips"]
+                )
+            else:
+                s0 = float(cl.get("src_start", 0.0))
+                s1 = float(cl.get("src_end", 0.0))
+                spd = max(0.25, float(cl.get("speed", 1.0) or 1.0))
+                dur = max(0.1, (s1 - s0) / spd)
+
+            label_txt = f"#{idx + 1:02d} — {c_title}  ({convert.format_time_label(s0)} → {convert.format_time_label(s1)} | {dur:.1f}s)"
+            chk = ttk.Checkbutton(inner, text=label_txt, variable=var)
+            chk.pack(anchor="w", fill="x", pady=2, padx=4)
+
+        footer = ttk.Frame(dlg, padding=(10, 8))
+        footer.pack(fill="x")
+
+        def _apply():
+            picked = [i + 1 for i, v in enumerate(vars_list) if v.get()]
+            if not picked:
+                messagebox.showwarning(
+                    self.text("app_title"),
+                    "يرجى تحديد مقطع واحد على الأقل." if is_ar else "Please select at least one clip.",
+                    parent=dlg,
+                )
+                return
+            self._suppress_clip_filter_trace = True
+            try:
+                if hasattr(self, "export_clip_filter_mode_var"):
+                    self.export_clip_filter_mode_var.set("custom")
+                if hasattr(self, "export_clip_custom_list_var"):
+                    self.export_clip_custom_list_var.set(self._format_clip_indices_compact(picked))
+            finally:
+                self._suppress_clip_filter_trace = False
+            self._sync_export_clip_filter_ui()
+            self._refresh_master_export_summary()
+            self._update_export_name_preview()
+            dlg.destroy()
+
+        ttk.Button(footer, text="✅ تطبيق" if is_ar else "✅ Apply", command=_apply, style="Action.TButton").pack(side="right", padx=(6, 0))
+        ttk.Button(footer, text="إلغاء" if is_ar else "Cancel", command=dlg.destroy).pack(side="right")
 
     def _get_clip_custom_name(self, clip) -> str:
         """Return sanitized user-assigned custom name for a clip, or '' if auto-generated."""
@@ -118,20 +443,83 @@ class MasterExportMixin:
         if not clip.get("custom_name"):
             stem = self.input_path.stem if getattr(self, "input_path", None) else ""
             stem_prefix = stem[:28] if stem else ""
-            check_nm = raw_nm[:-7].strip() if raw_nm.endswith(" (Copy)") else raw_nm
+            check_nm = raw_nm
+            while True:
+                stripped = re.sub(
+                    r"(?:\s*\((?:Copy|بدون سكتات|No Silences)\)|\s*#\d+)$",
+                    "",
+                    check_nm,
+                ).strip()
+                if stripped == check_nm:
+                    break
+                check_nm = stripped
             if not check_nm:
                 return ""
             if stem and (check_nm == stem or check_nm == stem_prefix):
                 return ""
-            if stem_prefix and re.match(rf"^{re.escape(stem_prefix)}\s*#\d+$", check_nm):
-                return ""
-            if stem and re.match(rf"^{re.escape(stem)}\s*#\d+$", check_nm):
-                return ""
-            if re.match(r"^Clip(\s*#?\d+)?$", check_nm):
+            if re.match(r"^Clip(?:\s*#?\d+)?$", check_nm):
                 return ""
             if check_nm.startswith("🔗 مقطع مدمج") or check_nm.startswith("🔇"):
                 return ""
         return re.sub(r'[\\/*?:"<>|]', '_', raw_nm).strip()
+
+    def _get_clip_text_export_name(self, clip, clip_idx: int = 0) -> str:
+        """
+        If a clip has no custom name and no global export name is provided,
+        derive a sequential filename from the clip's V3 text overlay:
+        e.g. '01 - <text>'.
+        """
+        if not isinstance(clip, dict) or not hasattr(self, "nle_project"):
+            return ""
+        nle = self.nle_project
+        raw_texts = nle.all_text_items() if hasattr(nle, "all_text_items") else getattr(nle, "text_items", [])
+        if not raw_texts:
+            return ""
+
+        c_tl_start = float(clip.get("tl_start", 0.0) or 0.0)
+        if clip.get("tl_end") is not None:
+            c_tl_end = float(clip["tl_end"])
+        elif clip.get("sub_clips"):
+            dur_sum = sum(
+                float(sc.get("tl_dur", (float(sc.get("src_end", 0.0)) - float(sc.get("src_start", 0.0))) / max(0.25, float(sc.get("speed", 1.0) or 1.0))))
+                for sc in clip["sub_clips"]
+            )
+            c_tl_end = c_tl_start + max(0.1, dur_sum)
+        else:
+            spd = max(0.25, float(clip.get("speed", 1.0) or 1.0))
+            dur = (float(clip.get("src_end", 0.0)) - float(clip.get("src_start", 0.0))) / spd
+            c_tl_end = c_tl_start + max(0.1, dur)
+
+        best_specific = None  # (overlap, start_sec, text)
+        best_full = None
+        for it in raw_texts:
+            if not isinstance(it, dict) or not it.get("enabled", True):
+                continue
+            txt = str(it.get("text", "") or "").strip()
+            if not txt:
+                continue
+            if it.get("full_duration", False):
+                if best_full is None:
+                    best_full = txt
+                continue
+            s_sec = float(it.get("start_sec", 0.0) or 0.0)
+            e_sec = float(it.get("end_sec", s_sec + 5.0) or (s_sec + 5.0))
+            ov = min(c_tl_end, e_sec) - max(c_tl_start, s_sec)
+            if ov > 0.05:
+                cand = (ov, -s_sec, txt)
+                if best_specific is None or cand > best_specific:
+                    best_specific = cand
+
+        chosen = best_specific[2] if best_specific is not None else best_full
+        if not chosen:
+            return ""
+        clean = re.sub(r'\s+', ' ', chosen).strip()
+        clean = re.sub(r'[\\/*?:"<>|]', '_', clean).strip(" .")
+        if len(clean) > 120:
+            clean = clean[:120].rstrip(" .")
+        if not clean:
+            return ""
+        return f"{int(clip_idx) + 1:02d} - {clean}"
 
     def _reset_export_custom_name(self):
         self._auto_prefilled_clip_export_name = None
@@ -166,19 +554,26 @@ class MasterExportMixin:
             base = c_name if c_name else stem
             clips_list = getattr(self.nle_project, "clips", []) if hasattr(self, "nle_project") else []
             if clips_list:
-                sample_names = []
-                for idx, cl in enumerate(clips_list[:2]):
-                    cl_custom = self._get_clip_custom_name(cl)
-                    if cl_custom:
-                        sample_names.append(f"{cl_custom}{ext}")
-                    elif cl.get("sub_clips"):
-                        sample_names.append(f"{base}_{idx+1:02d}_merged{ext}" if c_name else f"{stem}_clip{idx+1:02d}_merged{ext}")
-                    else:
-                        sample_names.append(f"{base}_مقطع_{idx+1:02d}{ext}" if is_ar else f"{base}_clip{idx+1:02d}{ext}")
-                sep = " ، " if is_ar else ", "
-                tail = " ..." if len(clips_list) > 2 else ""
-                prefix = "معاينة: " if is_ar else "Preview: "
-                preview = prefix + sep.join(sample_names) + tail
+                sel_pairs, sel_err = self._resolve_selected_export_clips()
+                if sel_err:
+                    preview = f"⚠️ {sel_err}"
+                else:
+                    sample_names = []
+                    for idx, cl in sel_pairs[:2]:
+                        cl_custom = self._get_clip_custom_name(cl)
+                        cl_text = self._get_clip_text_export_name(cl, idx) if (not c_name and not cl_custom) else ""
+                        if cl_custom:
+                            sample_names.append(f"{cl_custom}{ext}")
+                        elif cl_text:
+                            sample_names.append(f"{cl_text}{ext}")
+                        elif cl.get("sub_clips"):
+                            sample_names.append(f"{base}_{idx+1:02d}_merged{ext}" if c_name else f"{stem}_clip{idx+1:02d}_merged{ext}")
+                        else:
+                            sample_names.append(f"{base}_مقطع_{idx+1:02d}{ext}" if is_ar else f"{base}_clip{idx+1:02d}{ext}")
+                    sep = " ، " if is_ar else ", "
+                    tail = " ..." if len(sel_pairs) > 2 else ""
+                    prefix = (f"معاينة ({len(sel_pairs)} مقطع): " if is_ar else f"Preview ({len(sel_pairs)} clips): ")
+                    preview = prefix + sep.join(sample_names) + tail
             else:
                 preview = f"معاينة: {base}_مقطع_01{ext} ، {base}_مقطع_02{ext} ..." if is_ar else f"Preview: {base}_clip01{ext}, {base}_clip02{ext} ..."
         elif scope == "selected":
@@ -194,7 +589,11 @@ class MasterExportMixin:
                 if hasattr(self, "nle_project") and 0 <= self.davinci_timeline.selected_ref[1] < len(self.nle_project.clips):
                     clip_title = self._get_clip_custom_name(self.nle_project.clips[self.davinci_timeline.selected_ref[1]])
 
-            effective_name = c_name or clip_title
+            effective_name = c_name or clip_title or (
+                self._get_clip_text_export_name(self.nle_project.clips[sel_idx - 1], sel_idx - 1)
+                if hasattr(self, "nle_project") and 0 <= (sel_idx - 1) < len(self.nle_project.clips)
+                else ""
+            )
             if effective_name:
                 preview = f"معاينة: {effective_name}{ext}" if is_ar else f"Preview: {effective_name}{ext}"
             else:
@@ -202,7 +601,7 @@ class MasterExportMixin:
         else:
             single_clip_name = ""
             if not c_name and hasattr(self, "nle_project") and len(self.nle_project.clips) == 1:
-                single_clip_name = self._get_clip_custom_name(self.nle_project.clips[0])
+                single_clip_name = self._get_clip_custom_name(self.nle_project.clips[0]) or self._get_clip_text_export_name(self.nle_project.clips[0], 0)
             effective_name = c_name or single_clip_name
             if effective_name:
                 preview = f"معاينة: {effective_name}{ext}" if is_ar else f"Preview: {effective_name}{ext}"
@@ -352,12 +751,32 @@ class MasterExportMixin:
                     text=f"🚀 تصدير المقطع المحدد فقط (#{selected_clip_idx + 1})" if is_ar else f"🚀 Export Selected Clip Only (#{selected_clip_idx + 1})",
                 )
         elif is_batch_separate:
-            parts.append(f"📂 {clip_count} ملفات مستقلة (دفعة واحدة)" if is_ar else f"📂 {clip_count} separate files (batch)")
-            if hasattr(self, "btn_master_export") and self.btn_master_export:
-                self.btn_master_export.configure(
-                    state="normal",
-                    text=f"📂 تصدير جميع المقاطع منفصلة ({clip_count})" if is_ar else f"📂 Export All Clips Separately ({clip_count})",
-                )
+            sel_pairs, sel_err = self._resolve_selected_export_clips()
+            if sel_err:
+                parts.append(f"⚠️ {sel_err}")
+                if hasattr(self, "btn_master_export") and self.btn_master_export:
+                    self.btn_master_export.configure(
+                        state="disabled",
+                        text="⚠️ " + ("حدد مقاطع صالحة للتصدير" if is_ar else "Select valid clips to export"),
+                    )
+            else:
+                sel_count = len(sel_pairs)
+                if sel_count == clip_count:
+                    parts.append(f"📂 {sel_count} ملفات مستقلة (دفعة واحدة)" if is_ar else f"📂 {sel_count} separate files (batch)")
+                    btn_txt = f"📂 تصدير جميع المقاطع منفصلة ({sel_count})" if is_ar else f"📂 Export All Clips Separately ({sel_count})"
+                else:
+                    parts.append(
+                        f"📂 {sel_count} من أصل {clip_count} مقاطع منفصلة"
+                        if is_ar
+                        else f"📂 {sel_count} of {clip_count} clips separately"
+                    )
+                    btn_txt = (
+                        f"📂 تصدير {sel_count} مقاطع منفصلة (من {clip_count})"
+                        if is_ar
+                        else f"📂 Export {sel_count} Selected Clips ({clip_count} total)"
+                    )
+                if hasattr(self, "btn_master_export") and self.btn_master_export:
+                    self.btn_master_export.configure(state="normal", text=btn_txt)
         elif is_clip_only:
             parts.append("🎞️ المقطع المحدد (حدد مقطعاً من التايم لاين)" if is_ar else "🎞️ Selected Clip (select a clip on timeline)")
             if hasattr(self, "btn_master_export") and self.btn_master_export:
@@ -706,7 +1125,15 @@ class MasterExportMixin:
         # Determine time range and clips
         if is_batch_separate:
             self.nle_project.recompute_timeline()
-            nle_clips = copy.deepcopy(self.nle_project.clips)
+            sel_pairs, sel_err = self._resolve_selected_export_clips()
+            if sel_err or not sel_pairs:
+                messagebox.showwarning(self.text("app_title"), sel_err or ("لم يتم تحديد أي مقاطع." if self.language_var.get() == "العربية" else "No clips selected."))
+                return
+            nle_clips = []
+            for orig_idx, cl in sel_pairs:
+                cl_copy = copy.deepcopy(cl)
+                cl_copy["_orig_clip_idx"] = orig_idx
+                nle_clips.append(cl_copy)
             use_nle_clips = True
             scope_tag = "batch_clips"
             start_seconds = 0.0
@@ -722,6 +1149,7 @@ class MasterExportMixin:
                     sc["tl_dur"] = sc_dur
                     sc["tl_end"] = tl_cur + sc_dur
                     tl_cur += sc_dur
+                self._propagate_parent_transform_to_subclips(selected_clip, sub_clips_copy)
                 start_seconds = float(sub_clips_copy[0]["src_start"])
                 dur_seconds = max(0.1, tl_cur)
                 use_nle_clips = True
@@ -771,6 +1199,7 @@ class MasterExportMixin:
                 for cl in self.nle_project.clips:
                     if cl.get("sub_clips"):
                         tl_cur = float(cl.get("tl_start", 0.0))
+                        cl_subs = []
                         for sc in cl["sub_clips"]:
                             sc_copy = copy.deepcopy(sc)
                             sc_spd = max(0.25, float(sc_copy.get("speed", 1.0) or 1.0))
@@ -781,7 +1210,9 @@ class MasterExportMixin:
                             tl_cur += sc_dur
                             if a1_muted:
                                 sc_copy["muted"] = True
-                            flat.append(sc_copy)
+                            cl_subs.append(sc_copy)
+                        self._propagate_parent_transform_to_subclips(cl, cl_subs, parent_tl_base=float(cl.get("tl_start", 0.0)))
+                        flat.extend(cl_subs)
                     else:
                         cl_copy = copy.deepcopy(cl)
                         if a1_muted:
@@ -807,16 +1238,13 @@ class MasterExportMixin:
             fit_mode = "fit"
             video_transform = {"zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0, "rotation": 0.0, "flip_h": False, "flip_v": False}
 
-        if is_clip_only and selected_clip and selected_clip.get("custom_transform"):
-            video_transform = {
-                "zoom": selected_clip.get("zoom", 1.0),
-                "pan_x": selected_clip.get("pan_x", 0.0),
-                "pan_y": selected_clip.get("pan_y", 0.0),
-                "rotation": selected_clip.get("rotation", 0.0),
-                "flip_h": selected_clip.get("flip_h", False),
-                "clamp_edges": bool(self.video_branding_config.get("video_clamp_edges", True)),
-                "keyframes": list(selected_clip.get("keyframes", []) or []),
-            }
+        if is_clip_only and selected_clip is not None:
+            video_transform = self._resolve_clip_local_video_transform(
+                selected_clip,
+                video_transform,
+                clip_tl_start=float(selected_clip.get("tl_start", 0.0)),
+                clip_dur=float(dur_seconds or 0.1),
+            )
 
         # Modular Overlays
         if inc_overlays:
@@ -999,6 +1427,8 @@ class MasterExportMixin:
 
         self.status_var.set(self.text("master_export_btn"))
         self._set_busy(True)
+        if hasattr(self, "_set_export_lock"):
+            self._set_export_lock(True)
         self.progress.configure(mode="determinate", maximum=100, value=0)
         self.progress_var.set(self.text("progress_detail", current=0, total=1, file_percent=0, overall_percent=0, remaining_percent=100, elapsed="00:00", eta=self.text("estimating")))
 
@@ -1011,9 +1441,15 @@ class MasterExportMixin:
 
         if not custom_export_name:
             if is_clip_only and selected_clip:
-                custom_export_name = self._get_clip_custom_name(selected_clip)
+                sel_c_idx = 0
+                if has_nle:
+                    for _ci, _cc in enumerate(self.nle_project.clips):
+                        if _cc is selected_clip or _cc.get("id") == selected_clip.get("id"):
+                            sel_c_idx = _ci
+                            break
+                custom_export_name = self._get_clip_custom_name(selected_clip) or self._get_clip_text_export_name(selected_clip, sel_c_idx)
             elif (not is_batch_separate) and has_nle and len(self.nle_project.clips) == 1:
-                custom_export_name = self._get_clip_custom_name(self.nle_project.clips[0])
+                custom_export_name = self._get_clip_custom_name(self.nle_project.clips[0]) or self._get_clip_text_export_name(self.nle_project.clips[0], 0)
 
         custom_export_name = re.sub(r'[\\/*?:"<>|]', '_', custom_export_name).strip()
         render_tl_base = float(selected_clip.get("tl_start", 0.0)) if (is_clip_only and selected_clip) else float(start_seconds or 0.0)
@@ -1169,11 +1605,13 @@ class MasterExportMixin:
                         self.messages.put("\n__CANCELED__")
                         return
 
+                    orig_i = int(c_clip.get("_orig_clip_idx", c_i))
                     c_title_clean = self._get_clip_custom_name(c_clip)
                     custom_base = str(custom_export_name or "").strip()
                     if not custom_base and hasattr(self, "export_custom_name_var"):
                         custom_base = self.export_custom_name_var.get().strip()
                     custom_base = re.sub(r'[\\/*?:"<>|]', '_', custom_base).strip()
+                    c_text_name = self._get_clip_text_export_name(c_clip, orig_i) if (not c_title_clean and not custom_base) else ""
 
                     if c_clip.get("sub_clips"):
                         sub_clips_copy = copy.deepcopy(c_clip["sub_clips"])
@@ -1185,16 +1623,19 @@ class MasterExportMixin:
                             sc["tl_dur"] = sc_dur
                             sc["tl_end"] = tl_cur + sc_dur
                             tl_cur += sc_dur
+                        self._propagate_parent_transform_to_subclips(c_clip, sub_clips_copy)
                         c_dur = max(0.1, tl_cur)
                         c_s0 = float(sub_clips_copy[0]["src_start"])
                         c_s1 = float(sub_clips_copy[-1]["src_end"])
                         pass_nle_clips = sub_clips_copy
                         if c_title_clean:
                             c_name = f"{c_title_clean}{target_ext}"
+                        elif c_text_name:
+                            c_name = f"{c_text_name}{target_ext}"
                         elif custom_base:
-                            c_name = f"{custom_base}_{c_i+1:02d}_merged_{len(sub_clips_copy)}parts{target_ext}"
+                            c_name = f"{custom_base}_{orig_i+1:02d}_merged_{len(sub_clips_copy)}parts{target_ext}"
                         else:
-                            c_name = f"{stem}_clip{c_i+1:02d}_merged_{len(sub_clips_copy)}parts{target_ext}"
+                            c_name = f"{stem}_clip{orig_i+1:02d}_merged_{len(sub_clips_copy)}parts{target_ext}"
                     else:
                         c_s0 = float(c_clip.get("src_start", 0.0))
                         c_s1 = float(c_clip.get("src_end", 0.0))
@@ -1209,13 +1650,21 @@ class MasterExportMixin:
 
                         if c_title_clean:
                             c_name = f"{c_title_clean}{target_ext}"
+                        elif c_text_name:
+                            c_name = f"{c_text_name}{target_ext}"
                         elif custom_base:
-                            c_name = f"{custom_base}_مقطع_{c_i+1:02d}{target_ext}" if is_ar else f"{custom_base}_clip_{c_i+1:02d}{target_ext}"
+                            c_name = f"{custom_base}_مقطع_{orig_i+1:02d}{target_ext}" if is_ar else f"{custom_base}_clip_{orig_i+1:02d}{target_ext}"
                         else:
-                            c_name = f"{stem}_clip{c_i+1:02d}_{convert.format_time_label(c_s0)}_to_{convert.format_time_label(c_s1)}{target_ext}"
+                            c_name = f"{stem}_clip{orig_i+1:02d}_{convert.format_time_label(c_s0)}_to_{convert.format_time_label(c_s1)}{target_ext}"
 
                     c_tl_start = float(c_clip.get("tl_start", 0.0))
                     c_tl_end = float(c_clip.get("tl_end", c_tl_start + c_dur))
+                    clip_video_transform = self._resolve_clip_local_video_transform(
+                        c_clip,
+                        video_transform,
+                        clip_tl_start=c_tl_start,
+                        clip_dur=c_dur,
+                    )
 
                     clip_media_ov = _filter_and_shift_clip(media_overlays, c_tl_start, c_tl_end, c_dur)
                     clip_logo_it = _filter_and_shift_clip(logo_items, c_tl_start, c_tl_end, c_dur)
@@ -1329,7 +1778,7 @@ class MasterExportMixin:
                         duration_seconds=c_dur,
                         aspect_ratio=aspect_ratio,
                         fit_mode=fit_mode,
-                        video_transform=video_transform,
+                        video_transform=clip_video_transform,
                         color_config=color_cfg,
                         transitions_config=None,
                         logo_config=logo_cfg,

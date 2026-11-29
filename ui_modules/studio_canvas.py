@@ -21,6 +21,7 @@ from video_studio.aspect_ratios import (
     normalize_transform_keyframes,
     interpolate_transform_keyframes,
     interpolate_transform_keyframes_full,
+    slice_keyframes_for_clip,
 )
 from video_studio.color_grading import apply_color_to_image, is_color_neutral, extract_video_sample_frame
 from video_studio.branding import (
@@ -604,10 +605,12 @@ class StudioCanvasMixin:
     def _get_selected_or_active_clip_idx(self) -> int:
         if not hasattr(self, "nle_project") or not self.nle_project.clips:
             return 0
+        c_idx, cur_clip, _src = self.nle_project.timeline_to_source(getattr(self, "nle_playhead_sec", 0.0))
+        if cur_clip is not None:
+            return max(0, min(len(self.nle_project.clips) - 1, c_idx))
         sel = getattr(self, "player_canvas_selected", None)
         if isinstance(sel, tuple) and sel[0] in ("clip", "V1_clip", "A1_clip") and 0 <= sel[1] < len(self.nle_project.clips):
             return sel[1]
-        c_idx, _c, _src = self.nle_project.timeline_to_source(getattr(self, "nle_playhead_sec", 0.0))
         return max(0, min(len(self.nle_project.clips) - 1, c_idx))
 
     def _get_active_keyframes_ctx(self, clip_idx=None, tl_sec=None):
@@ -755,16 +758,21 @@ class StudioCanvasMixin:
         )
 
         if clip and clip.get("custom_transform", False):
-            clip["zoom"] = round(new_z, 3)
-            clip["pan_x"] = round(clamped_px, 4)
-            clip["pan_y"] = round(clamped_py, 4)
-            clip["rotation"] = round(new_rot, 2)
-            clip["flip_h"] = new_flip
             kfs = normalize_transform_keyframes(clip.get("keyframes"))
+            has_kf_map = {c: (bool(update_keyframe and kfs and self._channel_has_keyframes(kfs, c))) for c in ("zoom", "pan_x", "pan_y", "rotation")}
+            if not has_kf_map["zoom"]:
+                clip["zoom"] = round(new_z, 3)
+            if not has_kf_map["pan_x"]:
+                clip["pan_x"] = round(clamped_px, 4)
+            if not has_kf_map["pan_y"]:
+                clip["pan_y"] = round(clamped_py, 4)
+            if not has_kf_map["rotation"]:
+                clip["rotation"] = round(new_rot, 2)
+            clip["flip_h"] = new_flip
             if update_keyframe and kfs:
                 chs = [
                     c for c, v in (("zoom", zoom), ("pan_x", pan_x), ("pan_y", pan_y), ("rotation", rotation))
-                    if v is not None and self._channel_has_keyframes(kfs, c)
+                    if v is not None and has_kf_map[c]
                 ]
                 if chs:
                     t_now = float(getattr(self, "nle_playhead_sec", 0.0))
@@ -778,16 +786,21 @@ class StudioCanvasMixin:
                         channels=chs,
                     )
         else:
-            self.video_branding_config["video_zoom"] = round(new_z, 3)
-            self.video_branding_config["video_pan_x"] = round(clamped_px, 4)
-            self.video_branding_config["video_pan_y"] = round(clamped_py, 4)
-            self.video_branding_config["video_rotation"] = round(new_rot, 2)
-            self.video_branding_config["video_flip_h"] = new_flip
             kfs = normalize_transform_keyframes(self.video_branding_config.get("video_keyframes"))
+            has_kf_map = {c: (bool(update_keyframe and kfs and self._channel_has_keyframes(kfs, c))) for c in ("zoom", "pan_x", "pan_y", "rotation")}
+            if not has_kf_map["zoom"]:
+                self.video_branding_config["video_zoom"] = round(new_z, 3)
+            if not has_kf_map["pan_x"]:
+                self.video_branding_config["video_pan_x"] = round(clamped_px, 4)
+            if not has_kf_map["pan_y"]:
+                self.video_branding_config["video_pan_y"] = round(clamped_py, 4)
+            if not has_kf_map["rotation"]:
+                self.video_branding_config["video_rotation"] = round(new_rot, 2)
+            self.video_branding_config["video_flip_h"] = new_flip
             if update_keyframe and kfs:
                 chs = [
                     c for c, v in (("zoom", zoom), ("pan_x", pan_x), ("pan_y", pan_y), ("rotation", rotation))
-                    if v is not None and self._channel_has_keyframes(kfs, c)
+                    if v is not None and has_kf_map[c]
                 ]
                 if chs:
                     t_now = max(0.0, float(getattr(self, "nle_playhead_sec", 0.0)))
@@ -800,10 +813,41 @@ class StudioCanvasMixin:
                         channels=chs,
                     )
 
+    def _ensure_clip_custom_transform(self, clip: dict):
+        """Enable per-clip transform on `clip` and migrate any overlapping global keyframes into clip-local time."""
+        if not isinstance(clip, dict) or clip.get("custom_transform", False):
+            return
+        clip["custom_transform"] = True
+        clip["zoom"] = float(self.video_branding_config.get("video_zoom", 1.0))
+        clip["pan_x"] = float(self.video_branding_config.get("video_pan_x", 0.0))
+        clip["pan_y"] = float(self.video_branding_config.get("video_pan_y", 0.0))
+        clip["rotation"] = float(self.video_branding_config.get("video_rotation", 0.0))
+        clip["flip_h"] = bool(self.video_branding_config.get("video_flip_h", False))
+        global_kfs = normalize_transform_keyframes(self.video_branding_config.get("video_keyframes"))
+        if global_kfs and not clip.get("keyframes"):
+            c_tl = float(clip.get("tl_start", 0.0))
+            c_dur = float(clip.get("tl_dur", 0.0))
+            if c_dur > 0.0:
+                clip["keyframes"] = slice_keyframes_for_clip(
+                    global_kfs,
+                    clip_tl_start=c_tl,
+                    clip_tl_dur=c_dur,
+                    speed=1.0,
+                )
+
     def _toggle_transform_keyframe(self, channel: str = None):
         all_chs = ("zoom", "pan_x", "pan_y", "rotation")
-        c_idx = self._get_selected_or_active_clip_idx()
-        container, key_name, local_t, _is_clip = self._get_active_keyframes_ctx(c_idx)
+        t_now = float(getattr(self, "nle_playhead_sec", 0.0))
+        if hasattr(self, "nle_project") and getattr(self.nle_project, "clips", None):
+            c_idx, cur_clip, _ = self.nle_project.timeline_to_source(t_now)
+            if cur_clip is None:
+                return
+            self.push_app_undo("تعديل نقاط الحركة (Keyframes)", "Toggle Transform Keyframe")
+            self._ensure_clip_custom_transform(cur_clip)
+        else:
+            self.push_app_undo("تعديل نقاط الحركة (Keyframes)", "Toggle Transform Keyframe")
+            c_idx = self._get_selected_or_active_clip_idx()
+        container, key_name, local_t, _is_clip = self._get_active_keyframes_ctx(c_idx, tl_sec=t_now)
         kfs = normalize_transform_keyframes(container.get(key_name))
         target_chs = [channel] if channel in all_chs else list(all_chs)
         hit_idx = None
@@ -814,7 +858,6 @@ class StudioCanvasMixin:
                     hit_idx = i
                 break
 
-        self.push_app_undo("تعديل نقاط الحركة (Keyframes)", "Toggle Transform Keyframe")
         if hit_idx is not None:
             kf = kfs[hit_idx]
             rem_chs = [c for c in (kf.get("channels") or all_chs) if c not in target_chs]
@@ -874,14 +917,22 @@ class StudioCanvasMixin:
         self._sync_transform_sliders_from_state()
 
     def _clear_transform_keyframes(self):
-        c_idx = self._get_selected_or_active_clip_idx()
-        container, key_name, _local_t, _is_clip = self._get_active_keyframes_ctx(c_idx)
-        if not container.get(key_name):
+        has_global_kfs = bool(self.video_branding_config.get("video_keyframes"))
+        clips = getattr(getattr(self, "nle_project", None), "clips", []) or []
+        has_clip_kfs = any(
+            bool(cl.get("keyframes")) or any(bool(sc.get("keyframes")) for sc in (cl.get("sub_clips") or []))
+            for cl in clips
+        )
+        if not has_global_kfs and not has_clip_kfs:
             return
         self.push_app_undo("مسح جميع نقاط الحركة", "Clear All Transform Keyframes")
-        xf = self._get_effective_video_transform(c_idx)
-        container[key_name] = []
-        self._set_effective_video_transform(zoom=xf["zoom"], pan_x=xf["pan_x"], pan_y=xf["pan_y"], rotation=xf.get("rotation", 0.0), update_keyframe=False)
+        self.video_branding_config["video_keyframes"] = []
+        for cl in clips:
+            if "keyframes" in cl:
+                cl["keyframes"] = []
+            for sc in (cl.get("sub_clips") or []):
+                if "keyframes" in sc:
+                    sc["keyframes"] = []
         self._ready_composed_video = None
         self._sync_transform_sliders_from_state()
         if hasattr(self, "davinci_timeline"):
@@ -891,6 +942,8 @@ class StudioCanvasMixin:
         self._render_player_studio_canvas()
 
     def _toggle_keyframe_ease(self):
+        if hasattr(self, "push_app_undo"):
+            self.push_app_undo("تغيير نعومة نقاط الحركة", "Toggle Keyframe Easing")
         cur_ease = self.video_branding_config.get("video_kf_ease", "smooth")
         new_ease = "linear" if cur_ease == "smooth" else "smooth"
         self.video_branding_config["video_kf_ease"] = new_ease
@@ -1112,9 +1165,42 @@ class StudioCanvasMixin:
         self._refresh_master_export_summary()
         self._render_player_studio_canvas()
 
+    def _push_transform_undo_debounced(self, key: tuple, action_ar: str, action_en: str, delay_ms: int = 900):
+        if not hasattr(self, "push_app_undo"):
+            return
+        cur_key = getattr(self, "_xf_undo_debounce_key", None)
+        if cur_key == key:
+            after_id = getattr(self, "_xf_undo_debounce_after_id", None)
+            if after_id and hasattr(self, "after_cancel"):
+                try:
+                    self.after_cancel(after_id)
+                except Exception:
+                    pass
+        else:
+            self.push_app_undo(action_ar, action_en)
+            self._xf_undo_debounce_key = key
+        if hasattr(self, "after"):
+            self._xf_undo_debounce_after_id = self.after(delay_ms, self._reset_transform_undo_debounce)
+
+    def _reset_transform_undo_debounce(self, _event=None):
+        after_id = getattr(self, "_xf_undo_debounce_after_id", None)
+        if after_id and hasattr(self, "after_cancel"):
+            try:
+                self.after_cancel(after_id)
+            except Exception:
+                pass
+        self._xf_undo_debounce_after_id = None
+        self._xf_undo_debounce_key = None
+
     def _on_vid_transform_slider(self, _val=None, channel=None):
         if getattr(self, "_updating_xf_ui", False):
             return
+        t_now = float(getattr(self, "nle_playhead_sec", 0.0))
+        self._push_transform_undo_debounced(
+            ("slider", channel, round(t_now, 2)),
+            "تعديل أبعاد وحركة الفيديو",
+            "Adjust Video Transform",
+        )
         z = float(self.vid_zoom_var.get()) if channel in (None, "zoom") else None
         px = float(self.vid_panx_var.get()) if channel in (None, "pan_x") else None
         py = float(self.vid_pany_var.get()) if channel in (None, "pan_y") else None
@@ -1150,6 +1236,15 @@ class StudioCanvasMixin:
         except ValueError:
             self._sync_transform_sliders_from_state()
             return
+        cur = self._get_effective_video_transform()
+        changed = (
+            (z is not None and abs(z - float(cur.get("zoom", 1.0))) > 1e-4)
+            or (px is not None and abs(px - float(cur.get("pan_x", 0.0))) > 1e-4)
+            or (py is not None and abs(py - float(cur.get("pan_y", 0.0))) > 1e-4)
+            or (rot is not None and abs(rot - float(cur.get("rotation", 0.0))) > 1e-3)
+        )
+        if changed and hasattr(self, "push_app_undo"):
+            self.push_app_undo("تعديل أبعاد وحركة الفيديو", "Adjust Video Transform")
         if hasattr(self, "export_opt_framing_var"):
             self.export_opt_framing_var.set(True)
         self._ready_composed_video = None
@@ -1163,6 +1258,8 @@ class StudioCanvasMixin:
         self._render_player_studio_canvas()
 
     def _nudge_transform(self, zoom=None, pan_x=None, pan_y=None, rotation=None):
+        if hasattr(self, "push_app_undo"):
+            self.push_app_undo("إعادة تعيين أبعاد/حركة الفيديو", "Reset Video Transform")
         self._ready_composed_video = None
         self._set_effective_video_transform(zoom=zoom, pan_x=pan_x, pan_y=pan_y, rotation=rotation)
         self._sync_transform_sliders_from_state()
@@ -1175,6 +1272,8 @@ class StudioCanvasMixin:
     def _on_flip_toggled(self):
         if getattr(self, "_updating_xf_ui", False):
             return
+        if hasattr(self, "push_app_undo"):
+            self.push_app_undo("تعديل خيارات إطار الفيديو", "Toggle Video Transform Option")
         self._ready_composed_video = None
         self._set_effective_video_transform(
             flip_h=bool(self.vid_flip_var.get()),
@@ -1673,6 +1772,7 @@ class StudioCanvasMixin:
 
         # 8b. Interactive Video Rotation Frame & Handle
         self._video_rot_handle_pos = None
+        self._video_rot_frame_pts = None
         if getattr(self, "vid_rot_frame_var", None) and self.vid_rot_frame_var.get():
             vcx = (vx0 + vx1) / 2.0
             vcy = (vy0 + vy1) / 2.0
@@ -1680,26 +1780,34 @@ class StudioCanvasMixin:
             rad = math.radians(rot_deg)
             cos_r = math.cos(rad)
             sin_r = math.sin(rad)
-            fw = max(20.0, (vx1 - vx0) / 2.0 - 8.0)
-            fh = max(20.0, (vy1 - vy0) / 2.0 - 8.0)
+            fw = max(20.0, (vx1 - vx0) / 2.0 - 12.0)
+            fh = max(20.0, (vy1 - vy0) / 2.0 - 12.0)
             pts = []
+            corners = []
             for sx, sy in ((-fw, -fh), (fw, -fh), (fw, fh), (-fw, fh)):
-                pts.extend([vcx + sx * cos_r - sy * sin_r, vcy + sx * sin_r + sy * cos_r])
+                px_r = vcx + sx * cos_r - sy * sin_r
+                py_r = vcy + sx * sin_r + sy * cos_r
+                pts.extend([px_r, py_r])
+                corners.append((px_r, py_r))
             rot_col = TRANSFORM_CHANNEL_COLORS.get("rotation", "#f43f5e")
             self.player_studio_canvas.create_polygon(pts, outline=rot_col, fill="", width=2, dash=(6, 3))
-            # Top-center of rotated frame & handle sticking outward
+            # Corner dots on the rotation frame
+            for cx_p, cy_p in corners:
+                self.player_studio_canvas.create_oval(cx_p - 4, cy_p - 4, cx_p + 4, cy_p + 4, fill=rot_col, outline="#ffffff", width=1)
+            # Top-center of rotated frame & handle sticking outward (or clamped inside canvas)
             tcx = vcx + 0.0 * cos_r - (-fh) * sin_r
             tcy = vcy + 0.0 * sin_r + (-fh) * cos_r
-            handle_dist = fh + 22.0
-            hx = max(12.0, min(cw - 12.0, vcx + 0.0 * cos_r - (-handle_dist) * sin_r))
-            hy = max(12.0, min(ch - 18.0, vcy + 0.0 * sin_r + (-handle_dist) * cos_r))
+            handle_dist = fh + 18.0
+            hx = max(14.0, min(cw - 14.0, vcx + 0.0 * cos_r - (-handle_dist) * sin_r))
+            hy = max(14.0, min(ch - 18.0, vcy + 0.0 * sin_r + (-handle_dist) * cos_r))
             self.player_studio_canvas.create_line(tcx, tcy, hx, hy, fill=rot_col, width=2)
-            self.player_studio_canvas.create_oval(hx - 7, hy - 7, hx + 7, hy + 7, fill=rot_col, outline="#ffffff", width=2)
+            self.player_studio_canvas.create_oval(hx - 8, hy - 8, hx + 8, hy + 8, fill=rot_col, outline="#ffffff", width=2)
             self.player_studio_canvas.create_oval(vcx - 3, vcy - 3, vcx + 3, vcy + 3, fill=rot_col, outline="#ffffff", width=1)
             self.player_studio_canvas.create_text(
                 vcx, vcy - 14, text=f"{rot_deg:+.1f}°", fill="#ffffff", font=("Consolas", 9, "bold")
             )
             self._video_rot_handle_pos = (hx, hy)
+            self._video_rot_frame_pts = corners
             self._video_rot_center = (vcx, vcy)
 
         hud_parts = [ratio_key.upper() if ratio_key != "original" else ("الأصلي" if is_ar else "ORIG")]
@@ -1768,11 +1876,24 @@ class StudioCanvasMixin:
         self.player_canvas_drag_start = (mx, my)
         self._drag_undo_recorded = False
 
-        # 0. Video Rotation Frame Handle (when enabled)
+        # 0. Video Rotation Frame Handle or Border (when enabled)
         rot_hp = getattr(self, "_video_rot_handle_pos", None)
         if rot_hp is not None and getattr(self, "vid_rot_frame_var", None) and self.vid_rot_frame_var.get():
             hx, hy = rot_hp
-            if math.hypot(mx - hx, my - hy) <= 14.0:
+            hit_rot = math.hypot(mx - hx, my - hy) <= 18.0
+            if not hit_rot:
+                corners = getattr(self, "_video_rot_frame_pts", None) or []
+                for ci in range(len(corners)):
+                    ax, ay = corners[ci]
+                    bx, by = corners[(ci + 1) % len(corners)]
+                    abx, aby = bx - ax, by - ay
+                    ab2 = abx * abx + aby * aby
+                    t_proj = max(0.0, min(1.0, ((mx - ax) * abx + (my - ay) * aby) / ab2)) if ab2 > 1e-6 else 0.0
+                    px_c, py_c = ax + t_proj * abx, ay + t_proj * aby
+                    if math.hypot(mx - px_c, my - py_c) <= 14.0:
+                        hit_rot = True
+                        break
+            if hit_rot:
                 vcx, vcy = getattr(self, "_video_rot_center", ((self._player_canvas_video_box[0] + self._player_canvas_video_box[2]) / 2.0, (self._player_canvas_video_box[1] + self._player_canvas_video_box[3]) / 2.0))
                 c_idx = self._get_selected_or_active_clip_idx()
                 xf = self._get_effective_video_transform(c_idx)
@@ -1874,6 +1995,10 @@ class StudioCanvasMixin:
         dy = event.y - self.player_canvas_drag_start[1]
 
         if self.player_canvas_drag_mode == "pan_video":
+            if not getattr(self, "_drag_undo_recorded", False) and (abs(dx) > 2 or abs(dy) > 2):
+                if hasattr(self, "push_app_undo"):
+                    self.push_app_undo("تحريك الفيديو على الشاشة", "Pan Video on Canvas")
+                self._drag_undo_recorded = True
             orig_px, orig_py = self.player_canvas_drag_orig_pos
             new_px = orig_px + (dx / vw)
             new_py = orig_py + (dy / vh)
@@ -1890,6 +2015,10 @@ class StudioCanvasMixin:
                 delta -= 360.0
             while delta < -180.0:
                 delta += 360.0
+            if not getattr(self, "_drag_undo_recorded", False) and abs(delta) > 0.2:
+                if hasattr(self, "push_app_undo"):
+                    self.push_app_undo("تدوير الفيديو على الشاشة", "Rotate Video on Canvas")
+                self._drag_undo_recorded = True
             new_rot = self.player_canvas_drag_orig_rot + delta
             while new_rot > 180.0:
                 new_rot -= 360.0
@@ -1917,6 +2046,7 @@ class StudioCanvasMixin:
         item = tlist[idx]
 
         if self.player_canvas_drag_mode == "move":
+            self._cancel_snap_guide_clear()
             orig_x, orig_y = self.player_canvas_drag_orig_pos
             nx = max(0.0, min(0.98, orig_x + dx / vw))
             ny = max(0.0, min(0.98, orig_y + dy / vh))
@@ -1982,6 +2112,7 @@ class StudioCanvasMixin:
             self._render_player_studio_canvas()
 
     def _on_player_canvas_release(self, _e):
+        self._cancel_snap_guide_clear()
         self._snap_guide_x = False
         self._snap_guide_y = False
         drag_mode = self.player_canvas_drag_mode
@@ -2007,6 +2138,48 @@ class StudioCanvasMixin:
                         pass
             else:
                 self._update_inspector_properties()
+
+    def _cancel_snap_guide_clear(self):
+        aid = getattr(self, "_snap_guide_clear_after_id", None)
+        if aid is not None:
+            try:
+                self.after_cancel(aid)
+            except Exception:
+                pass
+            self._snap_guide_clear_after_id = None
+
+    def _schedule_snap_guide_clear(self, delay_ms: int = 900):
+        self._cancel_snap_guide_clear()
+        if hasattr(self, "after"):
+            def _clear():
+                self._snap_guide_clear_after_id = None
+                if getattr(self, "_snap_guide_x", False) or getattr(self, "_snap_guide_y", False):
+                    self._snap_guide_x = False
+                    self._snap_guide_y = False
+                    self._render_player_studio_canvas()
+            try:
+                self._snap_guide_clear_after_id = self.after(delay_ms, _clear)
+            except Exception:
+                self._snap_guide_clear_after_id = None
+
+    @staticmethod
+    def _snap_nudge_axis(cur_val: float, raw_val: float, step: float, can_snap: bool):
+        """Snap an arrow-key nudge to 0.50 when crossing or entering center, without trapping at 0.50."""
+        if not can_snap:
+            return raw_val, False
+        if step == 0.0:
+            if abs(cur_val - 0.50) <= 1e-6:
+                return 0.50, True
+            return raw_val, False
+        if abs(cur_val - 0.50) <= 1e-6:
+            # Already centered: let the user step away from 0.50 without snapping back.
+            return raw_val, False
+        crossed = (cur_val < 0.50 <= raw_val) or (cur_val > 0.50 >= raw_val)
+        snap_thresh = min(0.022, max(0.004, abs(step) * 3.0))
+        moving_toward = abs(raw_val - 0.50) < abs(cur_val - 0.50)
+        if crossed or (moving_toward and abs(raw_val - 0.50) < snap_thresh):
+            return 0.50, True
+        return raw_val, False
 
     def _nudge_selected_element(self, dx_step: float, dy_step: float) -> bool:
         """
@@ -2038,8 +2211,19 @@ class StudioCanvasMixin:
         cur_x = float(item.get("x", 0.5))
         cur_y = float(item.get("y", 0.5))
 
-        new_x = max(0.0, min(0.99, round(cur_x + dx_step, 4)))
-        new_y = max(0.0, min(0.99, round(cur_y + dy_step, 4)))
+        raw_x = max(0.0, min(0.99, round(cur_x + dx_step, 4)))
+        raw_y = max(0.0, min(0.99, round(cur_y + dy_step, 4)))
+
+        can_snap = (tkey in ("V2", "V3")) or (item.get("anchor") == "center")
+        new_x, snap_x = self._snap_nudge_axis(cur_x, raw_x, dx_step, can_snap)
+        new_y, snap_y = self._snap_nudge_axis(cur_y, raw_y, dy_step, can_snap)
+
+        self._snap_guide_x = snap_x
+        self._snap_guide_y = snap_y
+        if snap_x or snap_y:
+            self._schedule_snap_guide_clear()
+        else:
+            self._cancel_snap_guide_clear()
 
         item["x"] = new_x
         item["y"] = new_y
@@ -2084,6 +2268,13 @@ class StudioCanvasMixin:
             return
 
         xf = self._get_effective_video_transform()
+        t_now = float(getattr(self, "nle_playhead_sec", 0.0))
+        self._push_transform_undo_debounced(
+            ("wheel_zoom", round(t_now, 2)),
+            "تكبير/تصغير الفيديو بعجلة الماوس",
+            "Zoom Video with Mouse Wheel",
+            delay_ms=700,
+        )
         factor = 1.08 if step > 0 else (1.0 / 1.08)
         new_z = max(0.25, min(4.0, xf["zoom"] * factor))
         if abs(new_z - 1.0) < 0.03:

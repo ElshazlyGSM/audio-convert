@@ -133,6 +133,16 @@ class ExportNamingTests(unittest.TestCase):
             self.assertEqual(app._get_clip_custom_name({"name": "🔗 مقطع مدمج (2 أجزاء)"}), "")
             self.assertEqual(app._get_clip_custom_name({"name": "🔇 صمت"}), "")
             self.assertEqual(app._get_clip_custom_name({"name": f"{inp.stem[:28]} (Copy)"}), "")
+            self.assertEqual(
+                app._get_clip_custom_name(
+                    {"name": f"{inp.stem[:28]} (بدون سكتات) (بدون سكتات) (بدون سكتات) (بدون سكتات) #10"}
+                ),
+                "",
+            )
+            self.assertEqual(
+                app._get_clip_custom_name({"name": f"{inp.stem[:28]} (No Silences) #3"}),
+                "",
+            )
 
             self.assertEqual(app._get_clip_custom_name({"name": "المقدمة", "custom_name": True}), "المقدمة")
             self.assertEqual(app._get_clip_custom_name({"name": "Clip 1", "custom_name": True}), "Clip 1")
@@ -227,6 +237,43 @@ class ExportNamingTests(unittest.TestCase):
         nle.split_clip_at(20.0)
         self.assertEqual(nle.clips[0]["name"], "مقدمة مخصصة")
         self.assertTrue(nle.clips[0].get("custom_name"))
+
+    def test_auto_naming_from_clip_text_overlays_sequential(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = Path(tmp) / "source_video.mp4"
+            inp.write_bytes(b"fake")
+            out_dir = Path(tmp) / "output"
+            clips = [
+                {"id": "c1", "name": "Clip 1", "src_start": 0.0, "src_end": 10.0, "tl_start": 0.0, "tl_end": 10.0, "speed": 1.0},
+                {"id": "c2", "name": "Clip 2", "src_start": 10.0, "src_end": 20.0, "tl_start": 10.0, "tl_end": 20.0, "speed": 1.0},
+            ]
+            app = _DummyExportApp(inp, out_dir, clips)
+            app.nle_project.text_items = [
+                {"id": "t1", "text": "الكلب كله نجس أم لعابه فقط؟ إليك الخلاصة الفقهية", "start_sec": 0.0, "end_sec": 10.0, "enabled": True},
+                {"id": "t2", "text": "حكم تربية الكلاب في المنزل", "start_sec": 10.0, "end_sec": 20.0, "enabled": True},
+            ]
+            app._update_export_name_preview()
+            self.assertIn("01 - الكلب كله نجس أم لعابه فقط؟ إليك الخلاصة الفقهية.mp4", app.lbl_export_name_preview._text)
+
+            exported_names = []
+
+            def fake_export(**kwargs):
+                exported_names.append(Path(kwargs["output_path"]).name)
+                return str(kwargs["output_path"])
+
+            with patch.object(convert, "has_video_stream", return_value=True), \
+                 patch.object(convert, "ffmpeg_executable", return_value=Path("ffmpeg")), \
+                 patch.object(convert, "export_styled_video", side_effect=fake_export), \
+                 patch("ui_modules.master_export.threading.Thread", _DummyThread):
+                app.start_master_export()
+
+            self.assertEqual(
+                exported_names,
+                [
+                    "01 - الكلب كله نجس أم لعابه فقط؟ إليك الخلاصة الفقهية.mp4",
+                    "02 - حكم تربية الكلاب في المنزل.mp4",
+                ],
+            )
 
 
 if __name__ == "__main__":

@@ -132,6 +132,8 @@ class StudioInspectorMixin:
                 self.inspector_canvas.configure(scrollregion=self.inspector_canvas.bbox("all"))
 
     def _toggle_export_context(self):
+        if getattr(self, "_export_ui_locked", False):
+            return
         if hasattr(self, "notebook") and hasattr(self, "tab_player"):
             try:
                 self.notebook.select(self.tab_player)
@@ -145,6 +147,8 @@ class StudioInspectorMixin:
             self._show_inspector_context("export")
 
     def _back_from_export(self):
+        if getattr(self, "_export_ui_locked", False):
+            return
         prev = getattr(self, "_last_inspector_context_before_export", "video")
         self._show_inspector_context(prev if prev != "export" else "video")
 

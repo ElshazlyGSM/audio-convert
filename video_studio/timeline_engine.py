@@ -8,6 +8,7 @@ Developer: ahmed elshazly | Elshazly.gsm@gmail.com
 import copy
 import hashlib
 import os
+import re
 import subprocess
 import threading
 import time
@@ -640,6 +641,11 @@ class NLEProjectState:
             right_clip["audio_src_start"] = round(src_split, 3)
             right_clip["audio_tl_dur"] = round(right_dur, 3)
             c["audio_tl_dur"] = round(left_dur, 3)
+        if c.get("custom_transform", False) and c.get("keyframes"):
+            from .aspect_ratios import slice_keyframes_for_clip
+            orig_kfs = list(c.get("keyframes") or [])
+            c["keyframes"] = slice_keyframes_for_clip(orig_kfs, clip_tl_start=0.0, clip_tl_dur=left_dur, speed=1.0)
+            right_clip["keyframes"] = slice_keyframes_for_clip(orig_kfs, clip_tl_start=left_dur, clip_tl_dur=right_dur, speed=1.0)
         c["name"] = f"{base_name} #{idx + 1}"
         right_clip["name"] = f"{base_name} #{idx + 2}"
         c.pop("custom_name", None)
@@ -979,6 +985,7 @@ class NLEProjectState:
             return 0
 
         first_base = self.clips[0].get("name", "Clip").split(" #")[0] if self.clips else "Clip"
+        first_base = re.sub(r"(?:\s*\((?:بدون سكتات|No Silences)\))+$", "", first_base).strip() or "Clip"
         if first_base.startswith("🔇") or first_base.startswith("🔗"):
             first_base = "Clip"
 

@@ -168,6 +168,7 @@ class DaVinciTimelinePanel(ttk.Frame):
         self.selected_items: set = set()          # set of (kind, idx) e.g. ("clip", 0), ("V3", 1)
         self.selected_ref: Optional[Tuple[str, int]] = None
         self.selected_clip_indices: set = set()
+        self._selected_ruler_kf = None            # (kt, k_kind, k_cidx, k_lt, k_chs) or None
         self.waveform_peaks: Optional[List[float]] = None
         self.waveform_duration: float = 0.0
         self.silence_intervals: Optional[List[Dict[str, Any]]] = None
@@ -1643,10 +1644,16 @@ class DaVinciTimelinePanel(ttk.Frame):
             self.redraw()
 
     def delete_selected(self, ripple: Optional[bool] = None):
+        ar = self._is_ar()
+        if getattr(self, "_selected_ruler_kf", None) is not None:
+            _kt, k_kind, k_cidx, k_lt, k_ch, _k_chs = self._selected_ruler_kf
+            self._selected_ruler_kf = None
+            self._delete_ruler_keyframe(k_kind, k_cidx, k_lt, ch_name=k_ch)
+            self.show_hud_toast("🗑️ تم حذف نقطة الحركة المحددة" if ar else "🗑️ Selected keyframe deleted")
+            return
         targets = set(self.selected_items) if self.selected_items else (set([self.selected_ref]) if self.selected_ref else set())
         if not targets:
             return
-        ar = self._is_ar()
         unlocked_targets = {it for it in targets if not self._is_item_track_locked(it)}
         if not unlocked_targets:
             self.show_hud_toast("🔒 لا يمكن الحذف: كافة العناصر المحددة تقع ضمن مسارات مقفولة" if ar else "🔒 Cannot delete: selected items are on locked tracks")
@@ -2986,17 +2993,32 @@ class DaVinciTimelinePanel(ttk.Frame):
                     active_chs = ["zoom"]
                 n_chs = len(active_chs)
                 r = 5
+                sel_kf = getattr(self, "_selected_ruler_kf", None)
                 for idx_ch, ch_name in enumerate(active_chs):
                     dx = (idx_ch - (n_chs - 1) / 2.0) * 10.0 if n_chs > 1 else 0.0
                     cx_d = kx + dx
                     kcol = TRANSFORM_CHANNEL_COLORS.get(ch_name, "#f0b429")
+                    is_kf_sel = (
+                        sel_kf is not None
+                        and abs(float(sel_kf[0]) - float(kt)) < 0.02
+                        and sel_kf[1] == k_kind
+                        and sel_kf[2] == k_cidx
+                        and sel_kf[4] == ch_name
+                    )
+                    if is_kf_sel:
+                        c.create_polygon(
+                            [cx_d, ky - (r + 2), cx_d + (r + 2), ky, cx_d, ky + (r + 2), cx_d - (r + 2), ky],
+                            fill="",
+                            outline="#00e5ff",
+                            width=2,
+                        )
                     c.create_polygon(
                         [cx_d, ky - r, cx_d + r, ky, cx_d, ky + r, cx_d - r, ky],
                         fill=kcol,
-                        outline="#0d1117",
+                        outline="#ffffff" if is_kf_sel else "#0d1117",
                         width=1,
                     )
-                self._kf_hit_boxes.append((kx, ky, kt, k_kind, k_cidx, k_lt, k_chs))
+                    self._kf_hit_boxes.append((cx_d, ky, kt, k_kind, k_cidx, k_lt, ch_name, tuple(active_chs)))
 
         # 9. DaVinci Resolve Red Playhead (persistent IDs for O(1) playback updates)
         tracks_bottom_y = max(ch, cur_y)
@@ -3340,7 +3362,27 @@ class DaVinciTimelinePanel(ttk.Frame):
         self._drag_ref_tot_px = tot_px
         px = self._sec_to_x(self.playhead_sec, tot_dur, tot_px)
 
-        # 2. Ruler or Red Playhead Needle -> Scrub Playhead (O(1) update)
+        # 2. Ruler Keyframe Diamond click -> select specific channel keyframe for Delete / inspection
+        if mx >= self.HEADER_W and my <= self.RULER_H:
+            best_kf = None
+            best_dist = 999.0
+            for kx, ky, kt, k_kind, k_cidx, k_lt, k_ch, k_chs in getattr(self, "_kf_hit_boxes", []):
+                dx = abs(mx - kx)
+                if dx <= 10 and abs(my - ky) <= 10 and dx < best_dist:
+                    best_dist = dx
+                    best_kf = (kt, k_kind, k_cidx, k_lt, k_ch, k_chs)
+            if best_kf is not None:
+                self._selected_ruler_kf = best_kf
+                self.playhead_sec = best_kf[0]
+                self.on_scrub(best_kf[0], False)
+                self.redraw()
+                self._drag_action = None
+                return
+
+        if getattr(self, "_selected_ruler_kf", None) is not None:
+            self._selected_ruler_kf = None
+
+        # 2b. Ruler or Red Playhead Needle -> Scrub Playhead (O(1) update)
         if my <= self.RULER_H or abs(mx - px) <= 14:
             self._drag_action = "scrub"
             raw_sec = self._x_to_sec(max(self.HEADER_W, mx))
@@ -4424,7 +4466,24 @@ class DaVinciTimelinePanel(ttk.Frame):
         self.on_modified()
         self.redraw()
 
-    def _delete_ruler_keyframe(self, k_kind: str, k_cidx: Optional[int], k_lt: float):
+    @staticmethod
+    def _remove_channel_from_kfs(kfs: list, k_lt: float, ch_name: Optional[str]) -> list:
+        all_chs = ("zoom", "pan_x", "pan_y", "rotation")
+        new_kfs = []
+        for k in kfs:
+            if not (isinstance(k, dict) and abs(float(k.get("time", -999)) - k_lt) < 0.08):
+                new_kfs.append(k)
+                continue
+            if ch_name is None:
+                continue
+            cur_chs = [c for c in (k.get("channels") or all_chs) if c != ch_name]
+            if cur_chs:
+                k_copy = dict(k)
+                k_copy["channels"] = cur_chs
+                new_kfs.append(k_copy)
+        return new_kfs
+
+    def _delete_ruler_keyframe(self, k_kind: str, k_cidx: Optional[int], k_lt: float, ch_name: Optional[str] = None):
         app_ref = self._get_app() if hasattr(self, "_get_app") else None
         if not app_ref:
             return
@@ -4432,16 +4491,13 @@ class DaVinciTimelinePanel(ttk.Frame):
             app_ref.push_app_undo("حذف نقطة حركة (Keyframe)", "Delete Transform Keyframe")
         if k_kind == "global" and hasattr(app_ref, "video_branding_config"):
             kfs = list(app_ref.video_branding_config.get("video_keyframes") or [])
-            app_ref.video_branding_config["video_keyframes"] = [
-                k for k in kfs if not (isinstance(k, dict) and abs(float(k.get("time", -999)) - k_lt) < 0.08)
-            ]
+            app_ref.video_branding_config["video_keyframes"] = self._remove_channel_from_kfs(kfs, k_lt, ch_name)
         elif k_kind == "clip" and k_cidx is not None and hasattr(app_ref, "nle_project"):
             clips = getattr(app_ref.nle_project, "clips", [])
             if 0 <= k_cidx < len(clips):
                 kfs = list(clips[k_cidx].get("keyframes") or [])
-                clips[k_cidx]["keyframes"] = [
-                    k for k in kfs if not (isinstance(k, dict) and abs(float(k.get("time", -999)) - k_lt) < 0.08)
-                ]
+                clips[k_cidx]["keyframes"] = self._remove_channel_from_kfs(kfs, k_lt, ch_name)
+        self._selected_ruler_kf = None
         app_ref._ready_composed_video = None
         if hasattr(app_ref, "_sync_transform_sliders_from_state"):
             app_ref._sync_transform_sliders_from_state()
@@ -4458,31 +4514,35 @@ class DaVinciTimelinePanel(ttk.Frame):
         ar = self._is_ar()
         if mx >= self.HEADER_W and my <= self.RULER_H:
             hit_kf = None
-            for kx, ky, kt, k_kind, k_cidx, k_lt, k_chs in getattr(self, "_kf_hit_boxes", []):
-                if abs(mx - kx) <= 9 and abs(my - ky) <= 9:
-                    hit_kf = (kt, k_kind, k_cidx, k_lt, k_chs)
-                    break
+            best_dist = 999.0
+            for kx, ky, kt, k_kind, k_cidx, k_lt, k_ch, k_chs in getattr(self, "_kf_hit_boxes", []):
+                dx = abs(mx - kx)
+                if dx <= 12 and abs(my - ky) <= 10 and dx < best_dist:
+                    best_dist = dx
+                    hit_kf = (kt, k_kind, k_cidx, k_lt, k_ch, k_chs)
+            if hit_kf is not None:
+                self._selected_ruler_kf = hit_kf
             if hit_kf is not None or getattr(self, "_kf_hit_boxes", []):
                 menu = self._create_dark_menu()
                 if hit_kf is not None:
-                    kt, k_kind, k_cidx, k_lt, k_chs = hit_kf
+                    kt, k_kind, k_cidx, k_lt, k_ch, k_chs = hit_kf
                     ch_names_ar = {"zoom": "التكبير", "pan_x": "التحرك الأفقي", "pan_y": "التحرك الرأسي", "rotation": "الدوران"}
                     ch_names_en = {"zoom": "Zoom", "pan_x": "Horizontal Pan", "pan_y": "Vertical Pan", "rotation": "Rotation"}
-                    chs_list = [ch for ch in ("zoom", "pan_x", "pan_y", "rotation") if ch in (k_chs or ())]
-                    if chs_list and len(chs_list) < 4:
-                        kf_lbl_ar = " + ".join(ch_names_ar[c] for c in chs_list)
-                        kf_lbl_en = " + ".join(ch_names_en[c] for c in chs_list)
-                    else:
-                        kf_lbl_ar = "حركة"
-                        kf_lbl_en = "Motion"
+                    ch_lbl_ar = ch_names_ar.get(k_ch, "حركة")
+                    ch_lbl_en = ch_names_en.get(k_ch, "Motion")
                     menu.add_command(
-                        label="🎯 " + (f"الانتقال لنقطة {kf_lbl_ar}" if ar else f"Jump to {kf_lbl_en} Keyframe"),
+                        label="🎯 " + (f"الانتقال لنقطة {ch_lbl_ar}" if ar else f"Jump to {ch_lbl_en} Keyframe"),
                         command=lambda t=kt: self.set_playhead(t, auto_follow=True, notify=True),
                     )
                     menu.add_command(
-                        label="🗑️ " + (f"حذف نقطة {kf_lbl_ar} هذه" if ar else f"Delete This {kf_lbl_en} Keyframe"),
-                        command=lambda kd=k_kind, ci=k_cidx, lt=k_lt: self._delete_ruler_keyframe(kd, ci, lt),
+                        label="🗑️ " + (f"حذف نقطة {ch_lbl_ar} هذه فقط" if ar else f"Delete Only This {ch_lbl_en} Keyframe"),
+                        command=lambda kd=k_kind, ci=k_cidx, lt=k_lt, ch=k_ch: self._delete_ruler_keyframe(kd, ci, lt, ch_name=ch),
                     )
+                    if len(k_chs or ()) > 1:
+                        menu.add_command(
+                            label="🗑️ " + ("حذف كل القنوات في هذه اللحظة" if ar else "Delete All Channels at This Time"),
+                            command=lambda kd=k_kind, ci=k_cidx, lt=k_lt: self._delete_ruler_keyframe(kd, ci, lt, ch_name=None),
+                        )
                     menu.add_separator()
                 app_ref = self._get_app() if hasattr(self, "_get_app") else None
                 if app_ref and hasattr(app_ref, "_clear_transform_keyframes"):
