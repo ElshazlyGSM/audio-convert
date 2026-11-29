@@ -188,7 +188,9 @@ class NLEProjectState:
                 "zoom": 1.0,
                 "pan_x": 0.0,
                 "pan_y": 0.0,
+                "rotation": 0.0,
                 "flip_h": False,
+                "custom_color": False,
             }
         ]
         self.media_items = []
@@ -365,6 +367,8 @@ class NLEProjectState:
         if abs(float(c.get("volume", 1.0)) - 1.0) > 0.02 or c.get("muted", False):
             return True
         if c.get("custom_transform", False):
+            return True
+        if c.get("custom_color", False):
             return True
         return False
 
@@ -712,8 +716,8 @@ class NLEProjectState:
             if abs(a_src_start_2 - a_src_end_1) > 0.05:
                 return False, "يوجد اختلاف في استمرارية فريمات الصوت الأصلية"
 
-        # 7. Transform parameters match (pan_x, pan_y, zoom, flip_h)
-        for param in ("zoom", "pan_x", "pan_y", "flip_h"):
+        # 7. Transform parameters match (pan_x, pan_y, zoom, rotation, flip_h)
+        for param in ("zoom", "pan_x", "pan_y", "rotation", "flip_h"):
             v1 = c1.get(param)
             v2 = c2.get(param)
             if v1 is not None and v2 is not None:

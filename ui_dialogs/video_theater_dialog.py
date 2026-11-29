@@ -475,7 +475,11 @@ class VideoTheaterDialog(tk.Toplevel):
             parts.append(f"📐 {ratio}")
 
         # Color Grading
-        cfg = getattr(self.app, "video_branding_config", {}).get("color_config", {})
+        cfg = (
+            self.app._get_effective_color_config()
+            if hasattr(self.app, "_get_effective_color_config")
+            else getattr(self.app, "video_branding_config", {}).get("color_config", {})
+        )
         if isinstance(cfg, dict) and cfg.get("enabled", True) and not is_color_neutral(cfg):
             parts.append("🎨 " + ("ألوان حية" if is_ar else "Color Grading"))
 
@@ -684,9 +688,13 @@ class VideoTheaterDialog(tk.Toplevel):
         # 1. Video Frame with Color Grading & Pan/Zoom/Transform
         fit_mode = self.app.video_branding_config.get("fit_mode", "crop")
         xf = self.app._get_effective_video_transform(c_idx) if hasattr(self.app, "_get_effective_video_transform") else {
-            "zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0, "flip_h": False, "clamp_edges": True
+            "zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0, "rotation": 0.0, "flip_h": False, "clamp_edges": True
         }
-        color_cfg = self.app.video_branding_config.get("color_config", {})
+        color_cfg = (
+            self.app._get_effective_color_config(c_idx)
+            if hasattr(self.app, "_get_effective_color_config")
+            else self.app.video_branding_config.get("color_config", {})
+        )
         color_on = bool(
             isinstance(color_cfg, dict)
             and color_cfg.get("enabled", True)
@@ -704,6 +712,7 @@ class VideoTheaterDialog(tk.Toplevel):
             pan_y=xf["pan_y"],
             flip_h=xf["flip_h"],
             clamp_edges=xf["clamp_edges"],
+            rotation=xf.get("rotation", 0.0),
         )
 
         self._cached_photo = ImageTk.PhotoImage(comp_im)

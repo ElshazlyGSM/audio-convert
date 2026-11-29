@@ -16,6 +16,7 @@ from tkinter import ttk
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from video_studio.arabic_support import prepare_arabic_for_rendering
+from video_studio.color_grading import is_color_neutral
 from video_studio.icons_library import ICON_PRESETS
 from video_studio.transitions import DEFAULT_TRANSITIONS_CONFIG, get_transition_info
 from video_studio.tooltip import add_tooltip
@@ -679,7 +680,7 @@ class DaVinciTimelinePanel(ttk.Frame):
             self.btn_add_aud.configure(text="+ 🎵 صوت" if ar else "+ 🎵 Audio")
         if hasattr(self, "btn_add_tpl"):
             self.btn_add_tpl.configure(text="⭐ قوالب" if ar else "⭐ Presets")
-        self.btn_zoom_cut.configure(text="🎯 زوم دقيق" if ar else "🎯 Fine Zoom")
+        self.btn_zoom_cut.configure(text="🎯 تكبير دقيق" if ar else "🎯 Fine Zoom")
         self.btn_zoom_fit.configure(text="احتواء" if ar else "Fit")
         self.redraw()
 
@@ -2616,6 +2617,8 @@ class DaVinciTimelinePanel(ttk.Frame):
                     badges.append(f"🔗{len(clip['sub_clips'])} " + ("أجزاء" if ar else "parts"))
                 if clip.get("custom_transform"):
                     badges.append(f"🔍{float(clip.get('zoom', 1.0)):.1f}x")
+                if clip.get("custom_color") and not is_color_neutral(clip.get("color_config") or {}):
+                    badges.append("🎨")
                 if abs(float(clip.get("speed", 1.0)) - 1.0) > 0.02:
                     badges.append(f"⚡{float(clip.get('speed', 1.0)):.2g}x")
                 title_str = f"{clip.get('name', f'Clip {idx+1}')}  {' '.join(badges)}".strip()
@@ -2953,33 +2956,47 @@ class DaVinciTimelinePanel(ttk.Frame):
         c.create_line(self.HEADER_W, 0, self.HEADER_W, self.RULER_H, fill="#343b48" if is_dark else "#d0d7de", width=1)
         c.create_line(0, self.RULER_H, self.HEADER_W, self.RULER_H, fill="#343b48" if is_dark else "#d0d7de", width=1)
 
-        # 8b. DaVinci Transform Keyframe Diamonds on Ruler
+        # 8b. DaVinci Transform Keyframe Diamonds on Ruler (color-coded per channel)
+        from video_studio.aspect_ratios import TRANSFORM_CHANNEL_COLORS
+
         app_ref = self._get_app() if hasattr(self, "_get_app") else None
-        kf_entries = []  # (tl_sec, color, kind, clip_idx, local_sec)
+        kf_entries = []  # (tl_sec, kind, clip_idx, local_sec, channels)
         if app_ref and hasattr(app_ref, "video_branding_config"):
             for kf in (app_ref.video_branding_config.get("video_keyframes") or []):
                 if isinstance(kf, dict) and "time" in kf:
                     lt = float(kf["time"])
-                    kf_entries.append((lt, "#f0b429", "global", None, lt))
+                    chs = tuple(kf.get("channels") or ("zoom", "pan_x", "pan_y", "rotation"))
+                    kf_entries.append((lt, "global", None, lt, chs))
         for ci, clp in enumerate(getattr(getattr(self, "nle", None), "clips", []) or []):
             if clp.get("custom_transform") and clp.get("keyframes"):
                 c_tl = float(clp.get("tl_start", 0.0))
                 for kf in clp.get("keyframes", []):
                     if isinstance(kf, dict) and "time" in kf:
                         lt = float(kf["time"])
-                        kf_entries.append((c_tl + lt, "#58a6ff", "clip", ci, lt))
+                        chs = tuple(kf.get("channels") or ("zoom", "pan_x", "pan_y", "rotation"))
+                        kf_entries.append((c_tl + lt, "clip", ci, lt, chs))
         self._kf_hit_boxes = []
-        for kt, kcol, k_kind, k_cidx, k_lt in kf_entries:
+        ordered_chs = ("zoom", "pan_x", "pan_y", "rotation")
+        for kt, k_kind, k_cidx, k_lt, k_chs in kf_entries:
             kx = self._sec_to_x(kt, tot_dur, tot_px)
             if self.HEADER_W <= kx <= cw:
                 ky = self.RULER_H - 6
-                c.create_polygon(
-                    [kx, ky - 5, kx + 5, ky, kx, ky + 5, kx - 5, ky],
-                    fill=kcol,
-                    outline="#0d1117",
-                    width=1,
-                )
-                self._kf_hit_boxes.append((kx, ky, kt, k_kind, k_cidx, k_lt))
+                active_chs = [ch_n for ch_n in ordered_chs if ch_n in (k_chs or ordered_chs)]
+                if not active_chs:
+                    active_chs = ["zoom"]
+                n_chs = len(active_chs)
+                r = 5
+                for idx_ch, ch_name in enumerate(active_chs):
+                    dx = (idx_ch - (n_chs - 1) / 2.0) * 10.0 if n_chs > 1 else 0.0
+                    cx_d = kx + dx
+                    kcol = TRANSFORM_CHANNEL_COLORS.get(ch_name, "#f0b429")
+                    c.create_polygon(
+                        [cx_d, ky - r, cx_d + r, ky, cx_d, ky + r, cx_d - r, ky],
+                        fill=kcol,
+                        outline="#0d1117",
+                        width=1,
+                    )
+                self._kf_hit_boxes.append((kx, ky, kt, k_kind, k_cidx, k_lt, k_chs))
 
         # 9. DaVinci Resolve Red Playhead (persistent IDs for O(1) playback updates)
         tracks_bottom_y = max(ch, cur_y)
@@ -4441,27 +4458,36 @@ class DaVinciTimelinePanel(ttk.Frame):
         ar = self._is_ar()
         if mx >= self.HEADER_W and my <= self.RULER_H:
             hit_kf = None
-            for kx, ky, kt, k_kind, k_cidx, k_lt in getattr(self, "_kf_hit_boxes", []):
+            for kx, ky, kt, k_kind, k_cidx, k_lt, k_chs in getattr(self, "_kf_hit_boxes", []):
                 if abs(mx - kx) <= 9 and abs(my - ky) <= 9:
-                    hit_kf = (kt, k_kind, k_cidx, k_lt)
+                    hit_kf = (kt, k_kind, k_cidx, k_lt, k_chs)
                     break
             if hit_kf is not None or getattr(self, "_kf_hit_boxes", []):
                 menu = self._create_dark_menu()
                 if hit_kf is not None:
-                    kt, k_kind, k_cidx, k_lt = hit_kf
+                    kt, k_kind, k_cidx, k_lt, k_chs = hit_kf
+                    ch_names_ar = {"zoom": "التكبير", "pan_x": "التحرك الأفقي", "pan_y": "التحرك الرأسي", "rotation": "الدوران"}
+                    ch_names_en = {"zoom": "Zoom", "pan_x": "Horizontal Pan", "pan_y": "Vertical Pan", "rotation": "Rotation"}
+                    chs_list = [ch for ch in ("zoom", "pan_x", "pan_y", "rotation") if ch in (k_chs or ())]
+                    if chs_list and len(chs_list) < 4:
+                        kf_lbl_ar = " + ".join(ch_names_ar[c] for c in chs_list)
+                        kf_lbl_en = " + ".join(ch_names_en[c] for c in chs_list)
+                    else:
+                        kf_lbl_ar = "حركة"
+                        kf_lbl_en = "Motion"
                     menu.add_command(
-                        label="🎯 " + ("الانتقال لنقطة الزووم" if ar else "Jump to Keyframe"),
+                        label="🎯 " + (f"الانتقال لنقطة {kf_lbl_ar}" if ar else f"Jump to {kf_lbl_en} Keyframe"),
                         command=lambda t=kt: self.set_playhead(t, auto_follow=True, notify=True),
                     )
                     menu.add_command(
-                        label="🗑️ " + ("حذف نقطة الزووم هذه" if ar else "Delete This Keyframe"),
+                        label="🗑️ " + (f"حذف نقطة {kf_lbl_ar} هذه" if ar else f"Delete This {kf_lbl_en} Keyframe"),
                         command=lambda kd=k_kind, ci=k_cidx, lt=k_lt: self._delete_ruler_keyframe(kd, ci, lt),
                     )
                     menu.add_separator()
                 app_ref = self._get_app() if hasattr(self, "_get_app") else None
                 if app_ref and hasattr(app_ref, "_clear_transform_keyframes"):
                     menu.add_command(
-                        label="🧹 " + ("مسح جميع نقاط الزووم" if ar else "Clear All Keyframes"),
+                        label="🧹 " + ("مسح جميع نقاط الحركة" if ar else "Clear All Keyframes"),
                         command=app_ref._clear_transform_keyframes,
                     )
                 try:
@@ -4686,6 +4712,14 @@ class DaVinciTimelinePanel(ttk.Frame):
                             command=lambda ci=c_idx: self._unmerge_clip_action(ci),
                         )
 
+                    menu.add_command(
+                        label="🎨 " + ("ضبط ألوان هذا المقطع..." if ar else "Color Grade This Clip..."),
+                        command=lambda ci=c_idx: (
+                            self._get_app().open_video_color_dialog(target_clip_idx=ci)
+                            if (self._get_app() and hasattr(self._get_app(), "open_video_color_dialog"))
+                            else None
+                        ),
+                    )
                     menu.add_command(
                         label="✨ " + ("تعديل حركة الانتقال..." if ar else "Edit Transition..."),
                         command=lambda ci=c_idx: self._open_transition_editor(ci),

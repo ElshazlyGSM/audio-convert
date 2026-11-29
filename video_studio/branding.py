@@ -206,6 +206,10 @@ def generate_title_banner_image(
     text = (text or "").strip()
     if not text:
         return None
+    # Normalize non-breaking / thin / special Unicode spaces (e.g. pasted from web/docs) to ASCII space
+    for _sp_ch in ("\u00a0", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a", "\u202f", "\u205f", "\u3000"):
+        if _sp_ch in text:
+            text = text.replace(_sp_ch, " ")
 
     banner_w = int(video_w * 0.92)
     banner_h = max(70, min(240, int(video_h * 0.075)))
@@ -321,6 +325,10 @@ def render_text_card_pil(
     text = (text or "").strip()
     if not text:
         return None
+    # Normalize non-breaking / thin / special Unicode spaces (e.g. pasted from web/docs) to ASCII space
+    for _sp_ch in ("\u00a0", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a", "\u202f", "\u205f", "\u3000"):
+        if _sp_ch in text:
+            text = text.replace(_sp_ch, " ")
 
     fg_rgba = _parse_color(text_color_key, default=(255, 255, 255, 255))
     bg_rgba = _parse_color(bg_color_key, default=(0, 0, 0, 0), is_bg=True)
@@ -341,9 +349,9 @@ def render_text_card_pil(
     lines_raw = [ln.strip() for ln in text.splitlines() if ln.strip()] or [text]
     dummy_draw = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
 
-    extra_sp = int(round(float(word_spacing) * SUPERSAMPLE))
-    sp_box = dummy_draw.textbbox((0, 0), " ", font=font)
-    sp_w = max(2, (sp_box[2] - sp_box[0]) + extra_sp)
+    extra_sp = int(round(float(word_spacing) * SUPERSAMPLE * scale_factor))
+    base_sp_w = dummy_draw.textlength(" ", font=font)
+    sp_w = max(2, int(round(base_sp_w)) + extra_sp)
 
     line_data = []
     for ln in lines_raw:
@@ -351,7 +359,7 @@ def render_text_card_pil(
         if extra_sp != 0 and " " in sl:
             words = sl.split(" ")
             w_boxes = [dummy_draw.textbbox((0, 0), w, font=font) for w in words]
-            w_widths = [b[2] - b[0] for b in w_boxes]
+            w_widths = [int(round(dummy_draw.textlength(w, font=font))) for w in words]
             lw = sum(w_widths) + max(0, len(words) - 1) * sp_w
             lh = max(b[3] - b[1] for b in w_boxes)
             y_off = min(b[1] for b in w_boxes)

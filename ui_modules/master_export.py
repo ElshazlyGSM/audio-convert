@@ -437,6 +437,7 @@ class MasterExportMixin:
             "zoom": float(self.video_branding_config.get("video_zoom", 1.0)),
             "pan_x": float(self.video_branding_config.get("video_pan_x", 0.0)),
             "pan_y": float(self.video_branding_config.get("video_pan_y", 0.0)),
+            "rotation": float(self.video_branding_config.get("video_rotation", 0.0)),
             "flip_h": bool(self.video_branding_config.get("video_flip_h", False)),
             "clamp_edges": bool(self.video_branding_config.get("video_clamp_edges", True)),
             "keyframes": list(self.video_branding_config.get("video_keyframes", []) or []),
@@ -599,11 +600,11 @@ class MasterExportMixin:
 
         # 5. Color Grading
         color_cfg = None
-        if hasattr(self, "trim_color_var") and self.trim_color_var.get():
-            raw_c = self.video_branding_config.get("color_config", {})
-            if isinstance(raw_c, dict) and not is_color_neutral(raw_c):
-                color_cfg = dict(raw_c)
-                color_cfg["enabled"] = True
+        raw_c = self.video_branding_config.get("color_config", {})
+        global_col_on = isinstance(raw_c, dict) and bool(raw_c.get("enabled", False))
+        if global_col_on and not is_color_neutral(raw_c):
+            color_cfg = dict(raw_c)
+            color_cfg["enabled"] = True
 
         return {
             "aspect_ratio": aspect_ratio,
@@ -804,13 +805,14 @@ class MasterExportMixin:
         else:
             aspect_ratio = "original"
             fit_mode = "fit"
-            video_transform = {"zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0, "flip_h": False, "flip_v": False}
+            video_transform = {"zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0, "rotation": 0.0, "flip_h": False, "flip_v": False}
 
         if is_clip_only and selected_clip and selected_clip.get("custom_transform"):
             video_transform = {
                 "zoom": selected_clip.get("zoom", 1.0),
                 "pan_x": selected_clip.get("pan_x", 0.0),
                 "pan_y": selected_clip.get("pan_y", 0.0),
+                "rotation": selected_clip.get("rotation", 0.0),
                 "flip_h": selected_clip.get("flip_h", False),
                 "clamp_edges": bool(self.video_branding_config.get("video_clamp_edges", True)),
                 "keyframes": list(selected_clip.get("keyframes", []) or []),
@@ -895,7 +897,14 @@ class MasterExportMixin:
                 else:
                     title_cfg = None
 
-        color_cfg = configs["color_cfg"] if inc_color else None
+        color_cfg = configs["color_cfg"]
+        if is_clip_only and selected_clip and selected_clip.get("custom_color"):
+            sc_col = selected_clip.get("color_config")
+            if isinstance(sc_col, dict) and sc_col.get("enabled", True) and not is_color_neutral(sc_col):
+                color_cfg = dict(sc_col)
+                color_cfg["enabled"] = True
+            else:
+                color_cfg = None
         silence_cfg = self._build_silence_config() if inc_silence else None
 
         if inc_audio:

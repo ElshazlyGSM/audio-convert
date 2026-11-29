@@ -5,7 +5,9 @@ from pathlib import Path
 from video_studio.aspect_ratios import (
     build_aspect_ratio_filter,
     interpolate_transform_keyframes,
+    interpolate_transform_keyframes_full,
     normalize_transform_keyframes,
+    render_transformed_pil_frame,
     slice_keyframes_for_clip,
 )
 
@@ -200,6 +202,54 @@ class TestTransformKeyframes(unittest.TestCase):
             self.assertEqual(panel.canvas.itemcget(panel._playhead_line_id, "state"), "normal")
         finally:
             root.destroy()
+
+    def test_rotation_interpolation_pil_and_ffmpeg(self):
+        from PIL import Image
+
+        kfs = normalize_transform_keyframes([
+            {"time": 0.5, "rotation": 0.0, "ease": "linear", "channels": ["rotation"]},
+            {"time": 2.5, "rotation": 90.0, "ease": "linear", "channels": ["rotation"]},
+            {"time": 4.0, "rotation": -45.0, "ease": "linear", "channels": ["rotation"]},
+        ])
+        z, px, py, rot = interpolate_transform_keyframes_full(kfs, 1.5, 1.0, 0.0, 0.0, 0.0)
+        self.assertAlmostEqual(z, 1.0, places=3)
+        self.assertAlmostEqual(px, 0.0, places=3)
+        self.assertAlmostEqual(py, 0.0, places=3)
+        self.assertAlmostEqual(rot, 45.0, places=3)
+
+        # Slice rotation keyframes across clips
+        sliced = slice_keyframes_for_clip(kfs, clip_tl_start=1.0, clip_tl_dur=2.0, speed=1.0)
+        self.assertAlmostEqual(sliced[0]["rotation"], 22.5, places=2)
+        self.assertAlmostEqual(sliced[-1]["rotation"], 45.0, places=2)
+
+        # Pillow preview rendering with rotation
+        img = Image.new("RGB", (320, 240), (200, 80, 40))
+        out_im = render_transformed_pil_frame(img, 320, 240, fit_mode="crop", zoom=1.0, rotation=30.0)
+        self.assertEqual(out_im.size, (320, 240))
+
+        # FFmpeg static and animated rotation filters
+        sample = Path("test_autoplay.mp4")
+        if sample.exists():
+            for vt in (
+                {"zoom": 1.2, "pan_x": 0.05, "pan_y": 0.0, "rotation": 25.0, "clamp_edges": True, "flip_h": False},
+                {"zoom": 1.0, "keyframes": kfs, "clamp_edges": True, "flip_h": False},
+            ):
+                f_str, ow, oh = build_aspect_ratio_filter(
+                    target_ratio="9:16",
+                    fit_mode="blur",
+                    in_w=320,
+                    in_h=240,
+                    input_label="0:v",
+                    output_label="v_out",
+                    video_transform=vt,
+                )
+                self.assertEqual((ow, oh), (540, 960))
+                res = subprocess.run(
+                    ["ffmpeg", "-y", "-t", "1.0", "-i", str(sample), "-filter_complex", f_str, "-map", "[v_out]", "-f", "null", "-"],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, msg=f"FFmpeg rotation failed: {res.stderr[-400:]}")
 
 
 if __name__ == "__main__":

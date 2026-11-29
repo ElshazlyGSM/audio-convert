@@ -764,6 +764,7 @@ def export_styled_video(
         and float(nle_clips[0].get("src_start", 0.0)) <= 0.05
         and abs(float(nle_clips[0].get("speed", 1.0) or 1.0) - 1.0) < 0.01
         and not nle_clips[0].get("custom_transform", False)
+        and not nle_clips[0].get("custom_color", False)
         and not nle_clips[0].get("muted", False)
         and not a1_muted
         and not bool(audio_items)
@@ -805,6 +806,7 @@ def export_styled_video(
 
         canvas_w, canvas_h = get_aspect_ratio_dimensions(aspect_ratio, in_w, in_h)
         working_clips = _copy.deepcopy(nle_clips)
+        any_custom_color = any(bool(c.get("custom_color", False)) for c in working_clips)
 
         # Normalize & sort working_clips by tl_start while preserving explicit gaps
         fallback_tl = 0.0
@@ -900,6 +902,7 @@ def export_styled_video(
                     "zoom": clip.get("zoom", 1.0),
                     "pan_x": clip.get("pan_x", 0.0),
                     "pan_y": clip.get("pan_y", 0.0),
+                    "rotation": clip.get("rotation", 0.0),
                     "flip_h": clip.get("flip_h", False),
                     "clamp_edges": (video_transform or {}).get("clamp_edges", True),
                     "keyframes": list(clip.get("keyframes", []) or []),
@@ -930,10 +933,26 @@ def export_styled_video(
             )
             chains.append(ar_str)
 
+            v_src_lbl = f"v_ar_{input_idx}"
+            if any_custom_color:
+                clip_cc = clip.get("color_config") if clip.get("custom_color", False) else color_config
+                if (
+                    isinstance(clip_cc, dict)
+                    and clip_cc.get("enabled", True)
+                    and not is_color_neutral(clip_cc)
+                ):
+                    c_filt = build_ffmpeg_color_filter(
+                        config=clip_cc,
+                        input_label=v_src_lbl,
+                        output_label=f"v_col_{input_idx}",
+                    )
+                    chains.append(c_filt)
+                    v_src_lbl = f"v_col_{input_idx}"
+
             v_pts = "setpts=PTS-STARTPTS"
             if abs(spd - 1.0) > 0.01:
                 v_pts += f",setpts={1.0 / spd:.5f}*PTS"
-            chains.append(f"[v_ar_{input_idx}]{v_pts},fps=30,setsar=1,format=yuv420p[v_seg_{seg_idx}]")
+            chains.append(f"[{v_src_lbl}]{v_pts},fps=30,setsar=1,format=yuv420p[v_seg_{seg_idx}]")
             concat_inputs.append(f"[v_seg_{seg_idx}]")
 
             clip_tl_dur = raw_dur / spd
@@ -1031,7 +1050,7 @@ def export_styled_video(
             step=100,
             canvas_w=canvas_w,
             canvas_h=canvas_h,
-            color_config=color_config,
+            color_config=None if any_custom_color else color_config,
             media_overlays=media_overlays,
             title_config=title_config,
             logo_config=logo_config,

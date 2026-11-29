@@ -5,6 +5,7 @@ with full interactive Zoom, Position X (Left/Right), Position Y (Up/Down), and H
 Developer: ahmed elshazly | Elshazly.gsm@gmail.com
 """
 
+import math
 from PIL import Image
 
 ASPECT_RATIOS = {
@@ -198,10 +199,32 @@ def clamp_pan_for_transform(
     return round(pan_x, 4), round(pan_y, 4)
 
 
+_ALL_TRANSFORM_CHANNELS = ("zoom", "pan_x", "pan_y", "rotation")
+
+TRANSFORM_CHANNEL_COLORS = {
+    "zoom": "#f59e0b",
+    "pan_x": "#22c55e",
+    "pan_y": "#a855f7",
+    "rotation": "#f43f5e",
+}
+
+
+def _kf_channels(kf: dict) -> tuple:
+    chs = kf.get("channels")
+    if not chs or not isinstance(chs, (list, tuple, set)):
+        return _ALL_TRANSFORM_CHANNELS
+    valid = tuple(c for c in _ALL_TRANSFORM_CHANNELS if c in chs)
+    return valid if valid else _ALL_TRANSFORM_CHANNELS
+
+
+def _filter_keyframes_for_channel(kfs: list, channel: str) -> list:
+    return [kf for kf in kfs if channel in _kf_channels(kf)]
+
+
 def normalize_transform_keyframes(keyframes) -> list:
     """
     Normalizes, clamps, and time-sorts a list of DaVinci-style transform keyframes.
-    Each keyframe: {"time": float, "zoom": float, "pan_x": float, "pan_y": float, "ease": "smooth"|"linear"}
+    Each keyframe: {"time": float, "zoom": float, "pan_x": float, "pan_y": float, "rotation": float, "ease": "smooth"|"linear", "channels": list}
     """
     if not keyframes or not isinstance(keyframes, (list, tuple)):
         return []
@@ -214,25 +237,57 @@ def normalize_transform_keyframes(keyframes) -> list:
             z = max(0.25, min(4.0, float(kf.get("zoom", 1.0))))
             px = max(-1.5, min(1.5, float(kf.get("pan_x", 0.0))))
             py = max(-1.5, min(1.5, float(kf.get("pan_y", 0.0))))
+            rot = max(-360.0, min(360.0, float(kf.get("rotation", 0.0))))
             ease = "linear" if kf.get("ease") == "linear" else "smooth"
+            chs = list(_kf_channels(kf))
             cleaned.append({
                 "time": round(t, 3),
                 "zoom": round(z, 3),
                 "pan_x": round(px, 4),
                 "pan_y": round(py, 4),
+                "rotation": round(rot, 2),
                 "ease": ease,
+                "channels": chs,
             })
         except (TypeError, ValueError):
             continue
     cleaned.sort(key=lambda k: k["time"])
-    # Deduplicate keyframes at the exact same timestamp (keep the latest entry)
+    # Merge keyframes at the exact same timestamp, preserving independent channels
     dedup = []
     for kf in cleaned:
         if dedup and abs(dedup[-1]["time"] - kf["time"]) < 0.015:
-            dedup[-1] = kf
+            prev = dedup[-1]
+            prev_chs = set(_kf_channels(prev))
+            new_chs = set(_kf_channels(kf))
+            for ch in _ALL_TRANSFORM_CHANNELS:
+                if ch in new_chs:
+                    prev[ch] = kf[ch]
+            prev["ease"] = kf["ease"]
+            prev["channels"] = [c for c in _ALL_TRANSFORM_CHANNELS if c in (prev_chs | new_chs)]
         else:
             dedup.append(kf)
     return dedup
+
+
+def _interpolate_channel(ch_kfs: list, key: str, t: float, default_val: float) -> float:
+    if not ch_kfs:
+        return float(default_val)
+    if t <= ch_kfs[0]["time"] or len(ch_kfs) == 1:
+        return float(ch_kfs[0][key])
+    if t >= ch_kfs[-1]["time"]:
+        return float(ch_kfs[-1][key])
+    for i in range(len(ch_kfs) - 1):
+        a = ch_kfs[i]
+        b = ch_kfs[i + 1]
+        if a["time"] <= t <= b["time"]:
+            dt = b["time"] - a["time"]
+            if dt <= 1e-6:
+                return float(b[key])
+            u = max(0.0, min(1.0, (t - a["time"]) / dt))
+            if a.get("ease", "smooth") == "smooth":
+                u = u * u * (3.0 - 2.0 * u)
+            return float(a[key]) + (float(b[key]) - float(a[key])) * u
+    return float(ch_kfs[-1][key])
 
 
 def interpolate_transform_keyframes(
@@ -243,33 +298,36 @@ def interpolate_transform_keyframes(
     default_pan_y: float = 0.0,
 ):
     """
-    Evaluates (zoom, pan_x, pan_y) at time `t` seconds using smoothstep or linear interpolation.
+    Evaluates (zoom, pan_x, pan_y) at time `t` seconds using smoothstep or linear interpolation,
+    evaluating each channel independently.
+    """
+    z, px, py, _rot = interpolate_transform_keyframes_full(
+        keyframes, t, default_zoom, default_pan_x, default_pan_y, 0.0
+    )
+    return z, px, py
+
+
+def interpolate_transform_keyframes_full(
+    keyframes,
+    t: float,
+    default_zoom: float = 1.0,
+    default_pan_x: float = 0.0,
+    default_pan_y: float = 0.0,
+    default_rotation: float = 0.0,
+):
+    """
+    Evaluates (zoom, pan_x, pan_y, rotation) at time `t` seconds using smoothstep or linear interpolation,
+    evaluating each channel independently.
     """
     kfs = normalize_transform_keyframes(keyframes)
     if not kfs:
-        return float(default_zoom), float(default_pan_x), float(default_pan_y)
+        return float(default_zoom), float(default_pan_x), float(default_pan_y), float(default_rotation)
     t = float(t)
-    if t <= kfs[0]["time"] or len(kfs) == 1:
-        return kfs[0]["zoom"], kfs[0]["pan_x"], kfs[0]["pan_y"]
-    if t >= kfs[-1]["time"]:
-        return kfs[-1]["zoom"], kfs[-1]["pan_x"], kfs[-1]["pan_y"]
-
-    for i in range(len(kfs) - 1):
-        a = kfs[i]
-        b = kfs[i + 1]
-        if a["time"] <= t <= b["time"]:
-            dt = b["time"] - a["time"]
-            if dt <= 1e-6:
-                return b["zoom"], b["pan_x"], b["pan_y"]
-            u = max(0.0, min(1.0, (t - a["time"]) / dt))
-            if a.get("ease", "smooth") == "smooth":
-                u = u * u * (3.0 - 2.0 * u)
-            z = a["zoom"] + (b["zoom"] - a["zoom"]) * u
-            px = a["pan_x"] + (b["pan_x"] - a["pan_x"]) * u
-            py = a["pan_y"] + (b["pan_y"] - a["pan_y"]) * u
-            return z, px, py
-
-    return kfs[-1]["zoom"], kfs[-1]["pan_x"], kfs[-1]["pan_y"]
+    z = _interpolate_channel(_filter_keyframes_for_channel(kfs, "zoom"), "zoom", t, default_zoom)
+    px = _interpolate_channel(_filter_keyframes_for_channel(kfs, "pan_x"), "pan_x", t, default_pan_x)
+    py = _interpolate_channel(_filter_keyframes_for_channel(kfs, "pan_y"), "pan_y", t, default_pan_y)
+    rot = _interpolate_channel(_filter_keyframes_for_channel(kfs, "rotation"), "rotation", t, default_rotation)
+    return z, px, py, rot
 
 
 def slice_keyframes_for_clip(
@@ -290,28 +348,27 @@ def slice_keyframes_for_clip(
     t1 = t0 + max(0.05, float(clip_tl_dur))
     spd = max(0.25, min(4.0, float(speed or 1.0)))
 
-    z_start, px_start, py_start = interpolate_transform_keyframes(kfs, t0)
-    z_end, px_end, py_end = interpolate_transform_keyframes(kfs, t1)
-
-    local_kfs = [
-        {"time": 0.0, "zoom": z_start, "pan_x": px_start, "pan_y": py_start, "ease": kfs[0].get("ease", "smooth")}
-    ]
-    for kf in kfs:
-        if t0 + 0.015 < kf["time"] < t1 - 0.015:
-            local_kfs.append({
-                "time": round((kf["time"] - t0) * spd, 3),
-                "zoom": kf["zoom"],
-                "pan_x": kf["pan_x"],
-                "pan_y": kf["pan_y"],
-                "ease": kf.get("ease", "smooth"),
-            })
-    local_kfs.append({
-        "time": round((t1 - t0) * spd, 3),
-        "zoom": z_end,
-        "pan_x": px_end,
-        "pan_y": py_end,
-        "ease": "smooth",
-    })
+    local_kfs = []
+    for ch in _ALL_TRANSFORM_CHANNELS:
+        ch_kfs = _filter_keyframes_for_channel(kfs, ch)
+        if not ch_kfs:
+            continue
+        v_start = _interpolate_channel(ch_kfs, ch, t0, 1.0 if ch == "zoom" else 0.0)
+        v_end = _interpolate_channel(ch_kfs, ch, t1, 1.0 if ch == "zoom" else 0.0)
+        local_kfs.append({
+            "time": 0.0, ch: v_start, "ease": ch_kfs[0].get("ease", "smooth"), "channels": [ch]
+        })
+        for kf in ch_kfs:
+            if t0 + 0.015 < kf["time"] < t1 - 0.015:
+                local_kfs.append({
+                    "time": round((kf["time"] - t0) * spd, 3),
+                    ch: kf[ch],
+                    "ease": kf.get("ease", "smooth"),
+                    "channels": [ch],
+                })
+        local_kfs.append({
+            "time": round((t1 - t0) * spd, 3), ch: v_end, "ease": "smooth", "channels": [ch]
+        })
     return normalize_transform_keyframes(local_kfs)
 
 
@@ -360,6 +417,7 @@ def render_transformed_pil_frame(
     pan_y: float = 0.0,
     flip_h: bool = False,
     clamp_edges: bool = True,
+    rotation: float = 0.0,
 ) -> Image.Image:
     """
     Ultra-fast sub-pixel accurate Pillow renderer for the Studio Viewer Canvas.
@@ -385,13 +443,16 @@ def render_transformed_pil_frame(
         force_even=False,
     )
 
+    rot_deg = float(rotation or 0.0)
+    has_rot = abs(rot_deg) >= 0.01
+
     ix0 = int(max(0, round(vid_x)))
     iy0 = int(max(0, round(vid_y)))
     ix1 = int(min(box_w, round(vid_x + scaled_w)))
     iy1 = int(min(box_h, round(vid_y + scaled_h)))
 
-    # Prepare base canvas if foreground does not cover 100%
-    covers_all = (ix0 <= 0 and iy0 <= 0 and ix1 >= box_w and iy1 >= box_h)
+    # Prepare base canvas if foreground does not cover 100% (or when rotated)
+    covers_all = (not has_rot) and (ix0 <= 0 and iy0 <= 0 and ix1 >= box_w and iy1 >= box_h)
     if not covers_all:
         if fit_mode == "blur":
             from PIL import ImageFilter
@@ -416,6 +477,18 @@ def render_transformed_pil_frame(
             canvas = Image.new("RGB", (box_w, box_h), (0, 0, 0))
     else:
         canvas = None
+
+    if has_rot:
+        fg_w = max(2, int(round(scaled_w)))
+        fg_h = max(2, int(round(scaled_h)))
+        fg_scaled = src.resize((fg_w, fg_h), Image.Resampling.BILINEAR).convert("RGBA")
+        fg_rot = fg_scaled.rotate(-rot_deg, resample=Image.Resampling.BICUBIC, expand=True)
+        cx = vid_x + scaled_w / 2.0
+        cy = vid_y + scaled_h / 2.0
+        px0 = int(round(cx - fg_rot.width / 2.0))
+        py0 = int(round(cy - fg_rot.height / 2.0))
+        canvas.paste(fg_rot, (px0, py0), fg_rot)
+        return canvas
 
     if ix1 > ix0 and iy1 > iy0:
         out_vis_w = ix1 - ix0
@@ -463,40 +536,64 @@ def build_aspect_ratio_filter(
     zoom = float(vt.get("zoom", 1.0) if vt.get("zoom") is not None else 1.0)
     pan_x = float(vt.get("pan_x", 0.0) if vt.get("pan_x") is not None else 0.0)
     pan_y = float(vt.get("pan_y", 0.0) if vt.get("pan_y") is not None else 0.0)
+    rotation = float(vt.get("rotation", 0.0) if vt.get("rotation") is not None else 0.0)
     flip_h = bool(vt.get("flip_h", False))
     clamp_edges = bool(vt.get("clamp_edges", True))
     keyframes = normalize_transform_keyframes(vt.get("keyframes"))
 
-    if len(keyframes) == 1:
-        zoom = keyframes[0]["zoom"]
-        pan_x = keyframes[0]["pan_x"]
-        pan_y = keyframes[0]["pan_y"]
-        keyframes = []
+    z_kfs = _filter_keyframes_for_channel(keyframes, "zoom")
+    px_kfs = _filter_keyframes_for_channel(keyframes, "pan_x")
+    py_kfs = _filter_keyframes_for_channel(keyframes, "pan_y")
+    rot_kfs = _filter_keyframes_for_channel(keyframes, "rotation")
 
-    has_animated_keyframes = False
-    if len(keyframes) >= 2:
-        z0, px0, py0 = keyframes[0]["zoom"], keyframes[0]["pan_x"], keyframes[0]["pan_y"]
-        has_animated_keyframes = any(
-            abs(k["zoom"] - z0) > 1e-3 or abs(k["pan_x"] - px0) > 1e-3 or abs(k["pan_y"] - py0) > 1e-3
-            for k in keyframes[1:]
-        )
-        if not has_animated_keyframes:
-            zoom, pan_x, pan_y = z0, px0, py0
+    if len(z_kfs) == 1:
+        zoom = z_kfs[0]["zoom"]
+        z_kfs = []
+    if len(px_kfs) == 1:
+        pan_x = px_kfs[0]["pan_x"]
+        px_kfs = []
+    if len(py_kfs) == 1:
+        pan_y = py_kfs[0]["pan_y"]
+        py_kfs = []
+    if len(rot_kfs) == 1:
+        rotation = rot_kfs[0]["rotation"]
+        rot_kfs = []
+
+    z_anim = len(z_kfs) >= 2 and any(abs(k["zoom"] - z_kfs[0]["zoom"]) > 1e-3 for k in z_kfs[1:])
+    px_anim = len(px_kfs) >= 2 and any(abs(k["pan_x"] - px_kfs[0]["pan_x"]) > 1e-3 for k in px_kfs[1:])
+    py_anim = len(py_kfs) >= 2 and any(abs(k["pan_y"] - py_kfs[0]["pan_y"]) > 1e-3 for k in py_kfs[1:])
+    rot_anim = len(rot_kfs) >= 2 and any(abs(k["rotation"] - rot_kfs[0]["rotation"]) > 1e-2 for k in rot_kfs[1:])
+
+    if z_kfs and not z_anim:
+        zoom = z_kfs[0]["zoom"]
+        z_kfs = []
+    if px_kfs and not px_anim:
+        pan_x = px_kfs[0]["pan_x"]
+        px_kfs = []
+    if py_kfs and not py_anim:
+        pan_y = py_kfs[0]["pan_y"]
+        py_kfs = []
+    if rot_kfs and not rot_anim:
+        rotation = rot_kfs[0]["rotation"]
+        rot_kfs = []
+
+    has_animated_keyframes = z_anim or px_anim or py_anim or rot_anim
+    has_rot = rot_anim or abs(rotation) > 0.01
 
     if has_animated_keyframes:
         eff_fit = "crop" if (target_ratio == "original" and fit_mode not in ("blur", "pad")) else fit_mode
         base_scale = max(out_w / in_w, out_h / in_h) if eff_fit == "crop" else min(out_w / in_w, out_h / in_h)
-        z_expr = _build_ffmpeg_piecewise_expr(keyframes, "zoom", zoom)
-        px_expr = _build_ffmpeg_piecewise_expr(keyframes, "pan_x", pan_x)
-        py_expr = _build_ffmpeg_piecewise_expr(keyframes, "pan_y", pan_y)
+        z_expr = _build_ffmpeg_piecewise_expr(z_kfs, "zoom", zoom)
+        px_expr = _build_ffmpeg_piecewise_expr(px_kfs, "pan_x", pan_x)
+        py_expr = _build_ffmpeg_piecewise_expr(py_kfs, "pan_y", pan_y)
 
         w_expr = f"max(2\\,trunc(({in_w * base_scale:.6f}*({z_expr}))/2)*2)"
         h_expr = f"max(2\\,trunc(({in_h * base_scale:.6f}*({z_expr}))/2)*2)"
-        vx_raw = f"((W-w)/2+({px_expr})*W)"
-        vy_raw = f"((H-h)/2+({py_expr})*H)"
+        vx_raw = f"((W-({w_expr}))/2+({px_expr})*W)"
+        vy_raw = f"((H-({h_expr}))/2+({py_expr})*H)"
         if clamp_edges and eff_fit == "crop":
-            vx_expr = f"if(gte(w\\,W)\\,clip({vx_raw}\\,W-w\\,0)\\,{vx_raw})"
-            vy_expr = f"if(gte(h\\,H)\\,clip({vy_raw}\\,H-h\\,0)\\,{vy_raw})"
+            vx_expr = f"if(gte({w_expr}\\,W)\\,clip({vx_raw}\\,W-({w_expr})\\,0)\\,{vx_raw})"
+            vy_expr = f"if(gte({h_expr}\\,H)\\,clip({vy_raw}\\,H-({h_expr})\\,0)\\,{vy_raw})"
         else:
             vx_expr = vx_raw
             vy_expr = vy_raw
@@ -515,11 +612,28 @@ def build_aspect_ratio_filter(
                 f"setsar=1,drawbox=c=black:t=fill[bg_{uid}];"
             )
 
+        if has_rot:
+            rot_expr = _build_ffmpeg_piecewise_expr(rot_kfs, "rotation", rotation)
+            max_z = max([zoom] + [k["zoom"] for k in z_kfs])
+            max_sw = in_w * base_scale * max_z
+            max_sh = in_h * base_scale * max_z
+            rot_box = _even(math.ceil(math.hypot(max_sw, max_sh)) + 4, 4)
+            fg_rot_chain = (
+                f",format=rgba,rotate=a='({rot_expr})*PI/180':ow={rot_box}:oh={rot_box}:c=none"
+            )
+            ox_expr = f"({vx_expr})+(({w_expr})-w)/2"
+            oy_expr = f"({vy_expr})+(({h_expr})-h)/2"
+        else:
+            fg_rot_chain = ""
+            ox_expr = vx_expr
+            oy_expr = vy_expr
+
         filter_str = (
             f"[{input_label}]{flip_prefix}split=2[bg_in_{uid}][fg_in_{uid}];"
             f"{bg_chain}"
-            f"[fg_in_{uid}]scale=w='{w_expr}':h='{h_expr}':eval=frame:in_range=auto:out_range=tv:out_color_matrix=bt709[fg_{uid}];"
-            f"[bg_{uid}][fg_{uid}]overlay=x='{vx_expr}':y='{vy_expr}':eval=frame:format=auto,setsar=1[{output_label}]"
+            f"[fg_in_{uid}]scale=w='{w_expr}':h='{h_expr}':eval=frame:in_range=auto:out_range=tv:out_color_matrix=bt709"
+            f"{fg_rot_chain}[fg_{uid}];"
+            f"[bg_{uid}][fg_{uid}]overlay=x='{ox_expr}':y='{oy_expr}':eval=frame:format=auto,setsar=1[{output_label}]"
         )
         return filter_str, out_w, out_h
 
@@ -527,6 +641,7 @@ def build_aspect_ratio_filter(
         abs(zoom - 1.0) > 0.005
         or abs(pan_x) > 0.002
         or abs(pan_y) > 0.002
+        or abs(rotation) > 0.01
         or flip_h
     )
 
@@ -554,6 +669,28 @@ def build_aspect_ratio_filter(
     )
 
     flip_prefix = "hflip," if flip_h else ""
+
+    if has_rot:
+        rad = rotation * math.pi / 180.0
+        uid = output_label.replace("[", "").replace("]", "")
+        if eff_fit == "blur":
+            bg_chain = (
+                f"[bg_in_{uid}]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:in_range=auto:out_range=tv:out_color_matrix=bt709,"
+                f"crop={out_w}:{out_h},boxblur=20:5,setsar=1[bg_{uid}];"
+            )
+        else:
+            bg_chain = (
+                f"[bg_in_{uid}]scale={out_w}:{out_h}:in_range=auto:out_range=tv:out_color_matrix=bt709,"
+                f"setsar=1,drawbox=c=black:t=fill[bg_{uid}];"
+            )
+        filter_str = (
+            f"[{input_label}]{flip_prefix}split=2[bg_in_{uid}][fg_in_{uid}];"
+            f"{bg_chain}"
+            f"[fg_in_{uid}]scale={scaled_w}:{scaled_h}:in_range=auto:out_range=tv:out_color_matrix=bt709,"
+            f"format=rgba,rotate=a={rad:.6f}:ow='rotw({rad:.6f})':oh='roth({rad:.6f})':c=none[fg_{uid}];"
+            f"[bg_{uid}][fg_{uid}]overlay=x='round({vid_x}+({scaled_w}-w)/2)':y='round({vid_y}+({scaled_h}-h)/2)':format=auto,setsar=1[{output_label}]"
+        )
+        return filter_str, out_w, out_h
 
     # Compute visible intersection on [0, out_w] x [0, out_h]
     ix0 = max(0, min(out_w - 2, vid_x))

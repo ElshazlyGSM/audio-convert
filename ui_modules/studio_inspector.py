@@ -173,16 +173,63 @@ class StudioInspectorMixin:
             pass
 
     # -------------------------------------------------------------------------
-    # Color Grading Controls
+    # Color Grading Controls (Per-Clip & Global)
     # -------------------------------------------------------------------------
+    def _get_effective_color_config(self, clip_idx=None) -> Dict[str, Any]:
+        if clip_idx is None and hasattr(self, "_get_selected_or_active_clip_idx"):
+            clip_idx = self._get_selected_or_active_clip_idx()
+        clip = None
+        if hasattr(self, "nle_project") and self.nle_project.clips and clip_idx is not None:
+            if 0 <= clip_idx < len(self.nle_project.clips):
+                clip = self.nle_project.clips[clip_idx]
+        if clip and clip.get("custom_color", False) and isinstance(clip.get("color_config"), dict):
+            return clip["color_config"]
+        cc = getattr(self, "video_branding_config", {}).get("color_config", {})
+        return cc if isinstance(cc, dict) else dict(DEFAULT_COLOR_CONFIG)
+
+    def _on_clip_color_override_toggled(self):
+        if getattr(self, "_updating_col_ui", False):
+            return
+        c_idx = self._get_selected_or_active_clip_idx() if hasattr(self, "_get_selected_or_active_clip_idx") else 0
+        if not hasattr(self, "nle_project") or not (0 <= c_idx < len(self.nle_project.clips)):
+            return
+        self.nle_project.push_undo()
+        clip = self.nle_project.clips[c_idx]
+        en = bool(self.clip_color_override_var.get())
+        clip["custom_color"] = en
+        if en and not isinstance(clip.get("color_config"), dict):
+            base_cc = self.video_branding_config.get("color_config", {})
+            clip["color_config"] = dict(DEFAULT_COLOR_CONFIG)
+            if isinstance(base_cc, dict):
+                clip["color_config"].update(base_cc)
+        self._ready_composed_video = None
+        self._sync_studio_color_controls()
+        if hasattr(self, "davinci_timeline"):
+            self.davinci_timeline.redraw()
+        self._save_settings()
+        self._refresh_master_export_summary()
+        self._render_player_studio_canvas()
+
     def _sync_studio_color_controls(self):
         if not hasattr(self, "col_bright_var"):
             return
         self._updating_col_ui = True
         try:
-            cc = self.video_branding_config.get("color_config", {})
+            c_idx = self._get_selected_or_active_clip_idx() if hasattr(self, "_get_selected_or_active_clip_idx") else 0
+            clip = (
+                self.nle_project.clips[c_idx]
+                if (hasattr(self, "nle_project") and 0 <= c_idx < len(self.nle_project.clips))
+                else None
+            )
+            is_custom = bool(clip and clip.get("custom_color", False))
+            if hasattr(self, "clip_color_override_var"):
+                self.clip_color_override_var.set(is_custom)
+
+            cc = self._get_effective_color_config(c_idx)
             if not isinstance(cc, dict):
                 cc = dict(DEFAULT_COLOR_CONFIG)
+            if hasattr(self, "trim_color_var"):
+                self.trim_color_var.set(bool(cc.get("enabled", False)))
             br = round(float(cc.get("brightness", 0.0)) * 100.0, 1)
             ct = round(float(cc.get("contrast", 1.0)) * 100.0, 1)
             st = round(float(cc.get("saturation", 1.0)) * 100.0, 1)
@@ -244,10 +291,22 @@ class StudioInspectorMixin:
         preset_key: str = "custom",
         extra_cfg: Optional[Dict[str, Any]] = None,
     ):
-        cc = self.video_branding_config.get("color_config")
-        if not isinstance(cc, dict):
-            cc = dict(DEFAULT_COLOR_CONFIG)
-            self.video_branding_config["color_config"] = cc
+        c_idx = self._get_selected_or_active_clip_idx() if hasattr(self, "_get_selected_or_active_clip_idx") else 0
+        clip = (
+            self.nle_project.clips[c_idx]
+            if (hasattr(self, "nle_project") and 0 <= c_idx < len(self.nle_project.clips))
+            else None
+        )
+        if clip and clip.get("custom_color", False):
+            cc = clip.get("color_config")
+            if not isinstance(cc, dict):
+                cc = dict(DEFAULT_COLOR_CONFIG)
+                clip["color_config"] = cc
+        else:
+            cc = self.video_branding_config.get("color_config")
+            if not isinstance(cc, dict):
+                cc = dict(DEFAULT_COLOR_CONFIG)
+                self.video_branding_config["color_config"] = cc
         cc["brightness"] = round(max(-0.50, min(0.50, br_pct / 100.0)), 3)
         cc["contrast"] = round(max(0.50, min(2.00, ct_pct / 100.0)), 3)
         cc["saturation"] = round(max(0.00, min(2.50, st_pct / 100.0)), 3)
@@ -272,6 +331,8 @@ class StudioInspectorMixin:
             cc["enabled"] = False
         self._ready_composed_video = None
         self._save_settings()
+        if hasattr(self, "davinci_timeline"):
+            self.davinci_timeline.redraw()
         self._refresh_master_export_summary()
         self._render_player_studio_canvas()
 
@@ -387,7 +448,7 @@ class StudioInspectorMixin:
 
     def _reset_studio_color_grading(self):
         self.trim_color_var.set(False)
-        self.video_branding_config["color_config"] = {
+        neutral_cfg = {
             "enabled": False,
             "brightness": 0.0,
             "contrast": 1.0,
@@ -399,6 +460,16 @@ class StudioInspectorMixin:
             "blue": 0.0,
             "preset": "original",
         }
+        c_idx = self._get_selected_or_active_clip_idx() if hasattr(self, "_get_selected_or_active_clip_idx") else 0
+        clip = (
+            self.nle_project.clips[c_idx]
+            if (hasattr(self, "nle_project") and 0 <= c_idx < len(self.nle_project.clips))
+            else None
+        )
+        if clip and clip.get("custom_color", False):
+            clip["color_config"] = neutral_cfg
+        else:
+            self.video_branding_config["color_config"] = neutral_cfg
         self._ready_composed_video = None
         self._sync_studio_color_controls()
         if hasattr(self, "_studio_color_preset_var") and hasattr(self, "_studio_color_preset_rev"):
@@ -407,6 +478,8 @@ class StudioInspectorMixin:
                 self._studio_color_preset_var.set(orig_lbl)
         if hasattr(self, "lbl_studio_color_diag"):
             self.lbl_studio_color_diag.configure(text="")
+        if hasattr(self, "davinci_timeline"):
+            self.davinci_timeline.redraw()
         self._save_settings()
         self._refresh_master_export_summary()
         self._async_extract_studio_frame(force=True)

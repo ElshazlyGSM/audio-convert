@@ -1474,7 +1474,9 @@ def trim_media(
         abs(float(vt.get("zoom", 1.0) or 1.0) - 1.0) > 0.005
         or abs(float(vt.get("pan_x", 0.0) or 0.0)) > 0.002
         or abs(float(vt.get("pan_y", 0.0) or 0.0)) > 0.002
+        or abs(float(vt.get("rotation", 0.0) or 0.0)) > 0.01
         or bool(vt.get("flip_h", False))
+        or bool(vt.get("keyframes"))
     )
 
     # If user requested aspect ratio changes (e.g. 9:16 Reels), pan/zoom, color grading, icons/images, logo, title, subtitles, or silence removal:

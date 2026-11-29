@@ -976,7 +976,11 @@ class SongCoverApp(
         self.timeline_var = tk.DoubleVar(value=0)
         self.timeline_text_var = tk.StringVar(value="00:00 / 00:00")
         self.speed_var = tk.StringVar(value=speed)
-        self.volume_var = tk.IntVar(value=100)
+        try:
+            saved_vol = int(round(float(self.settings.get("volume", 100))))
+        except (TypeError, ValueError):
+            saved_vol = 100
+        self.volume_var = tk.IntVar(value=max(0, min(100, saved_vol)))
         self.quality_var = tk.StringVar(value=quality)
         self.language_var = tk.StringVar(value=language)
         self.video_format_key = video_format
@@ -1083,6 +1087,7 @@ class SongCoverApp(
             "video_zoom": 1.0,
             "video_pan_x": 0.0,
             "video_pan_y": 0.0,
+            "video_rotation": 0.0,
             "video_flip_h": False,
             "video_clamp_edges": True,
             "show_safe_grid": False,
@@ -1108,6 +1113,7 @@ class SongCoverApp(
         self.video_branding_config.setdefault("video_zoom", 1.0)
         self.video_branding_config.setdefault("video_pan_x", 0.0)
         self.video_branding_config.setdefault("video_pan_y", 0.0)
+        self.video_branding_config.setdefault("video_rotation", 0.0)
         self.video_branding_config.setdefault("video_flip_h", False)
         self.video_branding_config.setdefault("video_clamp_edges", True)
         self.video_branding_config.setdefault("video_keyframes", [])
@@ -1247,6 +1253,11 @@ class SongCoverApp(
         self.settings["language"] = self.language_var.get()
         self.settings["quality"] = self.quality_var.get()
         self.settings["speed"] = self.speed_var.get()
+        if hasattr(self, "volume_var"):
+            try:
+                self.settings["volume"] = max(0, min(100, int(round(float(self.volume_var.get())))))
+            except (TypeError, ValueError):
+                pass
         self.settings["video_format"] = self.video_format_key
         self.settings["video_compression"] = self.video_compression_key
         self.settings["video_resolution"] = self.video_resolution_key
@@ -1766,7 +1777,7 @@ class SongCoverApp(
         sp_bg = "#252b36" if is_dark else "#ffffff"
         sp_fg = "#e6edf3" if is_dark else "#1f2328"
         sp_btn = "#2b323f" if is_dark else "#e1e1e1"
-        for sp in (getattr(self, "vid_zoom_spin", None), getattr(self, "vid_panx_spin", None), getattr(self, "vid_pany_spin", None)):
+        for sp in (getattr(self, "vid_zoom_spin", None), getattr(self, "vid_panx_spin", None), getattr(self, "vid_pany_spin", None), getattr(self, "vid_rot_spin", None)):
             if sp and sp.winfo_exists():
                 try:
                     sp.configure(
@@ -2175,11 +2186,7 @@ class SongCoverApp(
             add="+",
         )
 
-        # Keyboard Shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O, F12, Escape, F11, Ctrl+F)
-        self.bind("<Control-s>", lambda e: self._handle_save_project_event(e), add="+")
-        self.bind("<Control-S>", lambda e: self._handle_save_project_event(e, save_as=True), add="+")
-        self.bind("<Control-o>", lambda e: self._handle_open_project_event(e), add="+")
-        self.bind("<Control-O>", lambda e: self._handle_open_project_event(e), add="+")
+        # Keyboard Shortcuts (F12, Escape, F11, Ctrl+F; Ctrl+S/O/Z/Y/B/D handled layout-independently in _bind_studio_shortcuts)
         self.bind("<F12>", lambda _e: self.capture_current_frame_snapshot(), add="+")
         self.bind("<Escape>", lambda _e: self._handle_app_escape(), add="+")
         self.bind("<F11>", lambda _e: self.toggle_video_size(), add="+")
@@ -2314,8 +2321,6 @@ class SongCoverApp(
         ]
         self._sync_option_state()
         self._bind_studio_shortcuts()
-        self.bind("<Control-d>", lambda _e: self.toggle_theme(), add="+")
-        self.bind("<Control-D>", lambda _e: self.toggle_theme(), add="+")
         self._apply_theme()
 
         # Standard Maximized Window Mode (Taskbar always visible, no auto-fullscreen)
@@ -2945,7 +2950,7 @@ class SongCoverApp(
             padding=(6, 3, 6, 4),
         )
         self.xf_group.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(3, 3))
-        self.xf_group.columnconfigure(1, weight=1)
+        self.xf_group.columnconfigure(2, weight=1)
 
         self.clip_override_var = tk.BooleanVar(value=False)
         self.chk_clip_override = ttk.Checkbutton(
@@ -2954,11 +2959,33 @@ class SongCoverApp(
             variable=self.clip_override_var,
             command=self._on_clip_override_toggled,
         )
-        self.chk_clip_override.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 2))
+        self.chk_clip_override.grid(row=0, column=0, columnspan=5, sticky="w", pady=(0, 2))
 
-        # Zoom Row (Slider + Numeric % Spinbox + 1x Reset)
-        self.lbl_zoom_title = ttk.Label(self.xf_group, text="التكبير (Zoom):" if is_ar else "Scale (Zoom):")
+        from video_studio.aspect_ratios import TRANSFORM_CHANNEL_COLORS
+
+        def _make_kf_btn(parent, ch_name: str) -> tk.Button:
+            ch_col = TRANSFORM_CHANNEL_COLORS.get(ch_name, "#8b949e")
+            return tk.Button(
+                parent,
+                text="◇",
+                width=2,
+                bg="#21262d",
+                fg=ch_col,
+                activebackground="#30363d",
+                activeforeground="#ffffff",
+                relief="flat",
+                bd=1,
+                font=("Segoe UI", 9, "bold"),
+                cursor="hand2",
+                command=lambda ch=ch_name: self._toggle_transform_keyframe(ch),
+            )
+
+        # Zoom Row (Label + Keyframe ◇ + Slider + Numeric % Spinbox + 1x Reset)
+        self.lbl_zoom_title = ttk.Label(self.xf_group, text="التكبير:" if is_ar else "Scale (Zoom):", foreground=TRANSFORM_CHANNEL_COLORS["zoom"])
         self.lbl_zoom_title.grid(row=1, column=0, sticky="w")
+        self.btn_xf_kf_zoom = _make_kf_btn(self.xf_group, "zoom")
+        self.btn_xf_kf_zoom.grid(row=1, column=1, padx=(4, 2))
+        add_tooltip(self.btn_xf_kf_zoom, "إضافة أو حذف نقطة حركة للتكبير عند موضع المؤشر الحالي", "Add or Remove Zoom Keyframe at Playhead", app=self)
         self.vid_zoom_var = tk.DoubleVar(value=float(self.video_branding_config.get("video_zoom", 1.0)))
         self.vid_zoom_scale = ttk.Scale(
             self.xf_group,
@@ -2966,9 +2993,9 @@ class SongCoverApp(
             to=4.00,
             variable=self.vid_zoom_var,
             orient="horizontal",
-            command=self._on_vid_transform_slider,
+            command=lambda v: self._on_vid_transform_slider(v, "zoom"),
         )
-        self.vid_zoom_scale.grid(row=1, column=1, sticky="ew", padx=4)
+        self.vid_zoom_scale.grid(row=1, column=2, sticky="ew", padx=4)
         self._enable_scale_jump(self.vid_zoom_scale)
         self.vid_zoom_spin_var = tk.StringVar(value="100")
         self.vid_zoom_spin = tk.Spinbox(
@@ -2979,16 +3006,19 @@ class SongCoverApp(
             textvariable=self.vid_zoom_spin_var,
             width=5,
             font=("Consolas", 9, "bold"),
-            command=self._on_vid_transform_spin,
+            command=lambda: self._on_vid_transform_spin(channel="zoom"),
         )
-        self.vid_zoom_spin.grid(row=1, column=2, padx=2)
-        self.vid_zoom_spin.bind("<Return>", self._on_vid_transform_spin)
-        self.vid_zoom_spin.bind("<FocusOut>", self._on_vid_transform_spin)
-        ttk.Button(self.xf_group, text="1x", width=3, style="Player.TButton", command=lambda: self._nudge_transform(zoom=1.0)).grid(row=1, column=3)
+        self.vid_zoom_spin.grid(row=1, column=3, padx=2)
+        self.vid_zoom_spin.bind("<Return>", lambda e: self._on_vid_transform_spin(e, "zoom"))
+        self.vid_zoom_spin.bind("<FocusOut>", lambda e: self._on_vid_transform_spin(e, "zoom"))
+        ttk.Button(self.xf_group, text="1x", width=3, style="Player.TButton", command=lambda: self._nudge_transform(zoom=1.0)).grid(row=1, column=4)
 
-        # Position X Row (Right / Left: Slider + Numeric % Spinbox + 0 Reset)
-        self.lbl_panx_title = ttk.Label(self.xf_group, text="الموضع الأفقي (X):" if is_ar else "Position X:")
+        # Position X Row (Right / Left: Label + Keyframe ◇ + Slider + Numeric % Spinbox + 0 Reset)
+        self.lbl_panx_title = ttk.Label(self.xf_group, text="التحرك الأفقي:" if is_ar else "Position X:", foreground=TRANSFORM_CHANNEL_COLORS["pan_x"])
         self.lbl_panx_title.grid(row=2, column=0, sticky="w", pady=1)
+        self.btn_xf_kf_panx = _make_kf_btn(self.xf_group, "pan_x")
+        self.btn_xf_kf_panx.grid(row=2, column=1, padx=(4, 2), pady=1)
+        add_tooltip(self.btn_xf_kf_panx, "إضافة أو حذف نقطة حركة للتحرك الأفقي يمين وشمال عند موضع المؤشر الحالي", "Add or Remove Position X Keyframe at Playhead", app=self)
         self.vid_panx_var = tk.DoubleVar(value=float(self.video_branding_config.get("video_pan_x", 0.0)))
         self.vid_panx_scale = ttk.Scale(
             self.xf_group,
@@ -2996,9 +3026,9 @@ class SongCoverApp(
             to=1.00,
             variable=self.vid_panx_var,
             orient="horizontal",
-            command=self._on_vid_transform_slider,
+            command=lambda v: self._on_vid_transform_slider(v, "pan_x"),
         )
-        self.vid_panx_scale.grid(row=2, column=1, sticky="ew", padx=4, pady=1)
+        self.vid_panx_scale.grid(row=2, column=2, sticky="ew", padx=4, pady=1)
         self._enable_scale_jump(self.vid_panx_scale)
         self.vid_panx_spin_var = tk.StringVar(value="0")
         self.vid_panx_spin = tk.Spinbox(
@@ -3009,16 +3039,19 @@ class SongCoverApp(
             textvariable=self.vid_panx_spin_var,
             width=5,
             font=("Consolas", 9, "bold"),
-            command=self._on_vid_transform_spin,
+            command=lambda: self._on_vid_transform_spin(channel="pan_x"),
         )
-        self.vid_panx_spin.grid(row=2, column=2, padx=2)
-        self.vid_panx_spin.bind("<Return>", self._on_vid_transform_spin)
-        self.vid_panx_spin.bind("<FocusOut>", self._on_vid_transform_spin)
-        ttk.Button(self.xf_group, text="0", width=3, style="Player.TButton", command=lambda: self._nudge_transform(pan_x=0.0)).grid(row=2, column=3)
+        self.vid_panx_spin.grid(row=2, column=3, padx=2)
+        self.vid_panx_spin.bind("<Return>", lambda e: self._on_vid_transform_spin(e, "pan_x"))
+        self.vid_panx_spin.bind("<FocusOut>", lambda e: self._on_vid_transform_spin(e, "pan_x"))
+        ttk.Button(self.xf_group, text="0", width=3, style="Player.TButton", command=lambda: self._nudge_transform(pan_x=0.0)).grid(row=2, column=4)
 
-        # Position Y Row (Up / Down: Slider + Numeric % Spinbox + 0 Reset)
-        self.lbl_pany_title = ttk.Label(self.xf_group, text="الموضع الرأسي (Y):" if is_ar else "Position Y:")
+        # Position Y Row (Up / Down: Label + Keyframe ◇ + Slider + Numeric % Spinbox + 0 Reset)
+        self.lbl_pany_title = ttk.Label(self.xf_group, text="التحرك الرأسي:" if is_ar else "Position Y:", foreground=TRANSFORM_CHANNEL_COLORS["pan_y"])
         self.lbl_pany_title.grid(row=3, column=0, sticky="w", pady=1)
+        self.btn_xf_kf_pany = _make_kf_btn(self.xf_group, "pan_y")
+        self.btn_xf_kf_pany.grid(row=3, column=1, padx=(4, 2), pady=1)
+        add_tooltip(self.btn_xf_kf_pany, "إضافة أو حذف نقطة حركة للتحرك الرأسي فوق وتحت عند موضع المؤشر الحالي", "Add or Remove Position Y Keyframe at Playhead", app=self)
         self.vid_pany_var = tk.DoubleVar(value=float(self.video_branding_config.get("video_pan_y", 0.0)))
         self.vid_pany_scale = ttk.Scale(
             self.xf_group,
@@ -3026,9 +3059,9 @@ class SongCoverApp(
             to=1.00,
             variable=self.vid_pany_var,
             orient="horizontal",
-            command=self._on_vid_transform_slider,
+            command=lambda v: self._on_vid_transform_slider(v, "pan_y"),
         )
-        self.vid_pany_scale.grid(row=3, column=1, sticky="ew", padx=4, pady=1)
+        self.vid_pany_scale.grid(row=3, column=2, sticky="ew", padx=4, pady=1)
         self._enable_scale_jump(self.vid_pany_scale)
         self.vid_pany_spin_var = tk.StringVar(value="0")
         self.vid_pany_spin = tk.Spinbox(
@@ -3039,16 +3072,49 @@ class SongCoverApp(
             textvariable=self.vid_pany_spin_var,
             width=5,
             font=("Consolas", 9, "bold"),
-            command=self._on_vid_transform_spin,
+            command=lambda: self._on_vid_transform_spin(channel="pan_y"),
         )
-        self.vid_pany_spin.grid(row=3, column=2, padx=2)
-        self.vid_pany_spin.bind("<Return>", self._on_vid_transform_spin)
-        self.vid_pany_spin.bind("<FocusOut>", self._on_vid_transform_spin)
-        ttk.Button(self.xf_group, text="0", width=3, style="Player.TButton", command=lambda: self._nudge_transform(pan_y=0.0)).grid(row=3, column=3)
+        self.vid_pany_spin.grid(row=3, column=3, padx=2)
+        self.vid_pany_spin.bind("<Return>", lambda e: self._on_vid_transform_spin(e, "pan_y"))
+        self.vid_pany_spin.bind("<FocusOut>", lambda e: self._on_vid_transform_spin(e, "pan_y"))
+        ttk.Button(self.xf_group, text="0", width=3, style="Player.TButton", command=lambda: self._nudge_transform(pan_y=0.0)).grid(row=3, column=4)
+
+        # Rotation Row (Degrees: Label + Keyframe ◇ + Slider + Numeric ° Spinbox + 0° Reset)
+        self.lbl_rot_title = ttk.Label(self.xf_group, text="الدوران:" if is_ar else "Rotation (°):", foreground=TRANSFORM_CHANNEL_COLORS["rotation"])
+        self.lbl_rot_title.grid(row=4, column=0, sticky="w", pady=1)
+        self.btn_xf_kf_rot = _make_kf_btn(self.xf_group, "rotation")
+        self.btn_xf_kf_rot.grid(row=4, column=1, padx=(4, 2), pady=1)
+        add_tooltip(self.btn_xf_kf_rot, "إضافة أو حذف نقطة حركة لدوران الفيديو عند موضع المؤشر الحالي", "Add or Remove Rotation Keyframe at Playhead", app=self)
+        self.vid_rot_var = tk.DoubleVar(value=float(self.video_branding_config.get("video_rotation", 0.0)))
+        self.vid_rot_scale = ttk.Scale(
+            self.xf_group,
+            from_=-180.0,
+            to=180.0,
+            variable=self.vid_rot_var,
+            orient="horizontal",
+            command=lambda v: self._on_vid_transform_slider(v, "rotation"),
+        )
+        self.vid_rot_scale.grid(row=4, column=2, sticky="ew", padx=4, pady=1)
+        self._enable_scale_jump(self.vid_rot_scale)
+        self.vid_rot_spin_var = tk.StringVar(value="0")
+        self.vid_rot_spin = tk.Spinbox(
+            self.xf_group,
+            from_=-360,
+            to=360,
+            increment=1,
+            textvariable=self.vid_rot_spin_var,
+            width=5,
+            font=("Consolas", 9, "bold"),
+            command=lambda: self._on_vid_transform_spin(channel="rotation"),
+        )
+        self.vid_rot_spin.grid(row=4, column=3, padx=2)
+        self.vid_rot_spin.bind("<Return>", lambda e: self._on_vid_transform_spin(e, "rotation"))
+        self.vid_rot_spin.bind("<FocusOut>", lambda e: self._on_vid_transform_spin(e, "rotation"))
+        ttk.Button(self.xf_group, text="0°", width=3, style="Player.TButton", command=lambda: self._nudge_transform(rotation=0.0)).grid(row=4, column=4)
 
         # Flip & Clamp Row
         xf_opts = ttk.Frame(self.xf_group)
-        xf_opts.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(2, 0))
+        xf_opts.grid(row=5, column=0, columnspan=5, sticky="ew", pady=(2, 0))
         self.vid_flip_var = tk.BooleanVar(value=bool(self.video_branding_config.get("video_flip_h", False)))
         self.chk_vid_flip = ttk.Checkbutton(
             xf_opts,
@@ -3065,12 +3131,22 @@ class SongCoverApp(
             variable=self.vid_clamp_var,
             command=self._on_vid_transform_toggle,
         )
-        self.chk_vid_clamp.pack(side="left")
+        self.chk_vid_clamp.pack(side="left", padx=(0, 8))
 
-        # Keyframes Row (DaVinci Resolve Style: Prev ◀ | Diamond ◆ | Next ▶ | Ease | Clear)
+        self.vid_rot_frame_var = tk.BooleanVar(value=False)
+        self.chk_vid_rot_frame = ttk.Checkbutton(
+            xf_opts,
+            text="🔄 إطار الدوران" if is_ar else "🔄 Rotation Frame",
+            variable=self.vid_rot_frame_var,
+            command=self._toggle_video_rotation_frame,
+        )
+        self.chk_vid_rot_frame.pack(side="left")
+        add_tooltip(self.chk_vid_rot_frame, "إظهار إطار تحكم بالدوران مباشرة على شاشة الفيديو", "Show interactive rotation frame on the video canvas", app=self)
+
+        # Keyframes Row (DaVinci Resolve Style: Prev ◀ | Next ▶ | Count | Ease | Clear)
         kf_row = ttk.Frame(self.xf_group)
-        kf_row.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(4, 0))
-        self.lbl_kf_title = ttk.Label(kf_row, text="◆ نقاط الزوم:" if is_ar else "◆ Keyframes:")
+        kf_row.grid(row=6, column=0, columnspan=5, sticky="ew", pady=(4, 0))
+        self.lbl_kf_title = ttk.Label(kf_row, text="◆ نقاط الحركة:" if is_ar else "◆ Keyframes:")
         self.lbl_kf_title.pack(side="left", padx=(0, 4))
 
         self.btn_xf_kf_prev = ttk.Button(
@@ -3078,22 +3154,6 @@ class SongCoverApp(
             command=lambda: self._jump_transform_keyframe(-1),
         )
         self.btn_xf_kf_prev.pack(side="left", padx=1)
-
-        self.btn_xf_kf_toggle = tk.Button(
-            kf_row,
-            text="◇",
-            width=3,
-            bg="#21262d",
-            fg="#8b949e",
-            activebackground="#30363d",
-            activeforeground="#ffffff",
-            relief="flat",
-            bd=1,
-            font=("Segoe UI", 10, "bold"),
-            cursor="hand2",
-            command=self._toggle_transform_keyframe,
-        )
-        self.btn_xf_kf_toggle.pack(side="left", padx=1)
 
         self.btn_xf_kf_next = ttk.Button(
             kf_row, text="▶", width=2, style="Player.TButton",
@@ -3119,7 +3179,6 @@ class SongCoverApp(
         )
         self.btn_xf_kf_clear.pack(side="right", padx=1)
 
-        add_tooltip(self.btn_xf_kf_toggle, "إضافة أو حذف نقطة حركة (Keyframe) للزوم والموضع عند موضع المؤشر الحالي", "Add or Remove Transform Keyframe at Playhead", app=self)
         add_tooltip(self.btn_xf_kf_prev, "الانتقال لنقطة الحركة السابقة", "Jump to Previous Keyframe", app=self)
         add_tooltip(self.btn_xf_kf_next, "الانتقال لنقطة الحركة التالية", "Jump to Next Keyframe", app=self)
         add_tooltip(self.btn_xf_kf_ease, "تبديل نعومة الحركة بين ناعم (Smooth) وخطي (Linear)", "Toggle Keyframe Interpolation (Smooth / Linear)", app=self)
@@ -3288,13 +3347,22 @@ class SongCoverApp(
         top_c_bar.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 3))
         top_c_bar.columnconfigure(0, weight=1)
 
+        self.clip_color_override_var = tk.BooleanVar(value=False)
+        self.clip_color_override_check = ttk.Checkbutton(
+            top_c_bar,
+            text="🎨 ألوان خاصة للمقطع المحدد فقط" if is_ar else "🎨 Custom Color for Selected Clip Only",
+            variable=self.clip_color_override_var,
+            command=self._on_clip_color_override_toggled,
+        )
+        self.clip_color_override_check.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 3))
+
         self.trim_color_check = ttk.Checkbutton(
             top_c_bar,
             text=self.text("trim_color_grading"),
             variable=self.trim_color_var,
             command=self._on_trim_branding_toggle,
         )
-        self.trim_color_check.grid(row=0, column=0, sticky="w")
+        self.trim_color_check.grid(row=1, column=0, sticky="w")
 
         self.btn_col_reset = ttk.Button(
             top_c_bar,
@@ -3303,7 +3371,7 @@ class SongCoverApp(
             style="Player.TButton",
             width=7,
         )
-        self.btn_col_reset.grid(row=0, column=1, padx=(2, 3), sticky="e")
+        self.btn_col_reset.grid(row=1, column=1, padx=(2, 3), sticky="e")
 
         self.btn_color_grading = ttk.Button(
             top_c_bar,
@@ -3311,7 +3379,7 @@ class SongCoverApp(
             command=self.open_video_color_dialog,
             style="PrimaryPlayer.TButton",
         )
-        self.btn_color_grading.grid(row=0, column=2, sticky="e")
+        self.btn_color_grading.grid(row=1, column=2, sticky="e")
 
         auto_frame = ttk.Frame(self.ctx_frame_color)
         auto_frame.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 3))
@@ -3479,7 +3547,7 @@ class SongCoverApp(
         top_popular_pills = [
             ("fade", "💫 تلاشي متقاطع" if is_ar else "💫 Crossfade"),
             ("smoothleft", "⬅️ انزلاق لليسار" if is_ar else "⬅️ Slide Left"),
-            ("zoomin", "🔍 تكبير وزوم" if is_ar else "🔍 Zoom In"),
+            ("zoomin", "🔍 تكبير تدريجي" if is_ar else "🔍 Zoom In"),
             ("fadeblack", "🎬 تلاشي لأسود" if is_ar else "🎬 Dip to Black"),
             ("pixelize", "👾 بيكسيل غليتش" if is_ar else "👾 Pixelize"),
             ("horzopen", "↔️ ستارة أفقية" if is_ar else "↔️ Curtain Open"),
@@ -4601,6 +4669,10 @@ class SongCoverApp(
             self.trim_title_check.configure(text=self.text("trim_add_title"))
         if hasattr(self, "trim_color_check"):
             self.trim_color_check.configure(text=self.text("trim_color_grading"))
+        if hasattr(self, "clip_color_override_check"):
+            self.clip_color_override_check.configure(
+                text="🎨 ألوان خاصة للمقطع المحدد فقط" if is_ar else "🎨 Custom Color for Selected Clip Only"
+            )
         if hasattr(self, "trim_remove_silence_check"):
             self.trim_remove_silence_check.configure(text=self.text("trim_remove_silence"))
         if hasattr(self, "btn_color_grading"):
@@ -4698,17 +4770,21 @@ class SongCoverApp(
         if hasattr(self, "chk_clip_override"):
             self.chk_clip_override.configure(text="🎞️ تخصيص لهذا المقطع فقط" if is_ar else "🎞️ Apply to Selected Clip Only")
         if hasattr(self, "lbl_zoom_title"):
-            self.lbl_zoom_title.configure(text="التكبير (Zoom):" if is_ar else "Scale (Zoom):")
+            self.lbl_zoom_title.configure(text="التكبير:" if is_ar else "Scale (Zoom):")
         if hasattr(self, "lbl_panx_title"):
-            self.lbl_panx_title.configure(text="الموضع الأفقي (X):" if is_ar else "Position X:")
+            self.lbl_panx_title.configure(text="التحرك الأفقي:" if is_ar else "Position X:")
         if hasattr(self, "lbl_pany_title"):
-            self.lbl_pany_title.configure(text="الموضع الرأسي (Y):" if is_ar else "Position Y:")
+            self.lbl_pany_title.configure(text="التحرك الرأسي:" if is_ar else "Position Y:")
+        if hasattr(self, "lbl_rot_title"):
+            self.lbl_rot_title.configure(text="الدوران:" if is_ar else "Rotation (°):")
         if hasattr(self, "chk_vid_flip"):
             self.chk_vid_flip.configure(text="⇄ عكس أفقي" if is_ar else "⇄ Flip H")
         if hasattr(self, "chk_vid_clamp"):
             self.chk_vid_clamp.configure(text="🧲 منع الحواف السوداء" if is_ar else "🧲 Clamp Edges")
+        if hasattr(self, "chk_vid_rot_frame"):
+            self.chk_vid_rot_frame.configure(text="🔄 إطار الدوران" if is_ar else "🔄 Rotation Frame")
         if hasattr(self, "lbl_kf_title"):
-            self.lbl_kf_title.configure(text="◆ نقاط الزوم:" if is_ar else "◆ Keyframes:")
+            self.lbl_kf_title.configure(text="◆ نقاط الحركة:" if is_ar else "◆ Keyframes:")
         if hasattr(self, "_sync_transform_sliders_from_state"):
             self._sync_transform_sliders_from_state()
         if hasattr(self, "clip_fx_group"):
@@ -6182,6 +6258,12 @@ class SongCoverApp(
 
     def apply_volume(self, _value=None):
         self._apply_active_clip_playback_fx()
+        try:
+            if getattr(self, "_vol_save_after_id", None) is not None:
+                self.after_cancel(self._vol_save_after_id)
+            self._vol_save_after_id = self.after(400, self._save_settings)
+        except Exception:
+            pass
 
     def apply_video_aspect_ratio(self):
         if not self.media_player:
@@ -6198,13 +6280,28 @@ class SongCoverApp(
         except Exception:
             pass
 
-    def apply_video_color_adjustments(self, cfg=None):
+    def apply_video_color_adjustments(self, cfg=None, clip_idx=None):
         if cfg is not None:
-            if not hasattr(self, "video_branding_config"):
-                self.video_branding_config = {}
-            self.video_branding_config["color_config"] = dict(cfg)
+            target_clip = None
+            if hasattr(self, "nle_project") and self.nle_project.clips:
+                idx = clip_idx if clip_idx is not None else (
+                    self._get_selected_or_active_clip_idx() if hasattr(self, "_get_selected_or_active_clip_idx") else 0
+                )
+                if 0 <= idx < len(self.nle_project.clips):
+                    c = self.nle_project.clips[idx]
+                    if c.get("custom_color", False):
+                        target_clip = c
+            if target_clip is not None:
+                target_clip["color_config"] = dict(cfg)
+            else:
+                if not hasattr(self, "video_branding_config"):
+                    self.video_branding_config = {}
+                self.video_branding_config["color_config"] = dict(cfg)
         else:
-            cfg = getattr(self, "video_branding_config", {}).get("color_config", {})
+            if hasattr(self, "_get_effective_color_config"):
+                cfg = self._get_effective_color_config(clip_idx)
+            else:
+                cfg = getattr(self, "video_branding_config", {}).get("color_config", {})
 
         # Always disable LibVLC's buggy internal adjust filter to prevent hardware Direct3D
         # color space solarization, channel swapping, and neon yellow/cyan distortion!
@@ -8517,9 +8614,10 @@ class SongCoverApp(
             sp_row.columnconfigure(1, weight=1)
             sp_row.columnconfigure(4, weight=1)
 
-            cur_lsp = float(item.get("line_spacing", 1.0))
+            cur_lsp = float(item.get("line_spacing") or 1.0)
             lsp_var = tk.StringVar(value=f"{cur_lsp:.2f}")
-            ttk.Label(sp_row, text="سطور:" if is_ar else "Line:").grid(row=0, column=0, sticky="w", padx=(0, 2))
+            lbl_lsp = ttk.Label(sp_row, text="بين السطور:" if is_ar else "Line Gap:")
+            lbl_lsp.grid(row=0, column=0, sticky="w", padx=(0, 2))
             def _on_lsp(v):
                 fv = round(float(v), 2)
                 item["line_spacing"] = fv
@@ -8541,9 +8639,10 @@ class SongCoverApp(
             sp_lsp.grid(row=0, column=2, sticky="w", padx=(0, 4))
             sp_lsp.bind("<Return>", _on_lsp_spin)
 
-            cur_wsp = float(item.get("word_spacing", 0.0))
+            cur_wsp = float(item.get("word_spacing") or 0.0)
             wsp_var = tk.StringVar(value=f"{int(round(cur_wsp))}")
-            ttk.Label(sp_row, text="كلمات:" if is_ar else "Word:").grid(row=0, column=3, sticky="w", padx=(2, 2))
+            lbl_wsp = ttk.Label(sp_row, text="بين الكلمات:" if is_ar else "Word Gap:")
+            lbl_wsp.grid(row=0, column=3, sticky="w", padx=(2, 2))
             def _on_wsp(v):
                 iv = int(round(float(v)))
                 item["word_spacing"] = iv
@@ -9512,9 +9611,21 @@ class SongCoverApp(
         if hasattr(self, "trim_remove_silence_var"):
             self.video_branding_config["remove_silence"] = bool(self.trim_remove_silence_var.get())
         if hasattr(self, "trim_color_var"):
-            if not isinstance(self.video_branding_config.get("color_config"), dict):
-                self.video_branding_config["color_config"] = {}
-            self.video_branding_config["color_config"]["enabled"] = bool(self.trim_color_var.get())
+            en_c = bool(self.trim_color_var.get())
+            c_idx = self._get_selected_or_active_clip_idx() if hasattr(self, "_get_selected_or_active_clip_idx") else 0
+            clip = (
+                self.nle_project.clips[c_idx]
+                if (hasattr(self, "nle_project") and 0 <= c_idx < len(self.nle_project.clips))
+                else None
+            )
+            if clip and clip.get("custom_color", False):
+                if not isinstance(clip.get("color_config"), dict):
+                    clip["color_config"] = {}
+                clip["color_config"]["enabled"] = en_c
+            else:
+                if not isinstance(self.video_branding_config.get("color_config"), dict):
+                    self.video_branding_config["color_config"] = {}
+                self.video_branding_config["color_config"]["enabled"] = en_c
         self._save_settings()
         self._refresh_master_export_summary()
         self.apply_video_color_adjustments()
@@ -9535,15 +9646,17 @@ class SongCoverApp(
         self._refresh_master_export_summary()
         self._render_player_studio_canvas()
 
-    def open_video_color_dialog(self):
+    def open_video_color_dialog(self, target_clip_idx=None):
         # Automatically switch to Studio Canvas mode for accurate, non-distorted live color preview
         if hasattr(self, "_show_studio_canvas") and not getattr(self, "studio_live_preview_mode", False):
             self._show_studio_canvas()
-        dlg = VideoColorDialog(self)
+        dlg = VideoColorDialog(self, target_clip_idx=target_clip_idx)
         self._apply_theme_to_toplevel(dlg)
         dlg.wait_window()
         if hasattr(self, "_sync_studio_color_controls"):
             self._sync_studio_color_controls()
+        if hasattr(self, "davinci_timeline"):
+            self.davinci_timeline.redraw()
         self._refresh_master_export_summary()
         self._render_player_studio_canvas()
 
@@ -10805,22 +10918,35 @@ class SongCoverApp(
         except Exception:
             pass
 
-        # Global fallbacks ensuring Ctrl+B, Ctrl+Z, and Ctrl+Y are captured anywhere
-        for seq in ("<Control-b>", "<Control-B>", "<Control-Key-66>"):
-            try:
-                self.bind_all(seq, self._handle_split_at_playhead_shortcut)
-            except Exception:
-                pass
-        for seq in ("<Control-z>", "<Control-Z>", "<Control-Key-90>"):
-            try:
-                self.bind_all(seq, self._handle_undo_event)
-            except Exception:
-                pass
-        for seq in ("<Control-y>", "<Control-Y>", "<Control-Key-89>", "<Control-Shift-z>", "<Control-Shift-Z>"):
-            try:
-                self.bind_all(seq, self._handle_redo_event)
-            except Exception:
-                pass
+        # Global layout-independent Ctrl shortcuts (works regardless of Arabic/English keyboard layout)
+        def _handle_global_ctrl_keypress(event):
+            kc = getattr(event, "keycode", 0)
+            ks = (getattr(event, "keysym", "") or "").lower()
+            is_shift = bool(getattr(event, "state", 0) & 0x1)
+            if kc == 90 or ks == "z":
+                if is_shift:
+                    return self._handle_redo_event(event)
+                return self._handle_undo_event(event)
+            if kc == 89 or ks == "y":
+                return self._handle_redo_event(event)
+            if kc == 66 or ks == "b":
+                return self._handle_split_at_playhead_shortcut(event)
+            if kc == 83 or ks == "s":
+                if hasattr(self, "_handle_save_project_event"):
+                    return self._handle_save_project_event(event, save_as=is_shift)
+            if kc == 79 or ks == "o":
+                if hasattr(self, "_handle_open_project_event"):
+                    return self._handle_open_project_event(event)
+            if kc == 68 or ks == "d":
+                if not self._is_active_typing_widget(getattr(event, "widget", None)):
+                    self.toggle_theme()
+                    return "break"
+            return None
+
+        try:
+            self.bind_all("<Control-KeyPress>", _handle_global_ctrl_keypress, add="+")
+        except Exception:
+            pass
         for seq in (
             "<Control-Left>", "<Control-Right>", "<Control-Up>", "<Control-Down>",
             "<Control-Key-Left>", "<Control-Key-Right>", "<Control-Key-Up>", "<Control-Key-Down>",

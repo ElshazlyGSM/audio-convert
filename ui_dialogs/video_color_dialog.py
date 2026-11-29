@@ -31,13 +31,33 @@ from .color_theater_dialog import ColorTheaterDialog
 
 
 class VideoColorDialog(tk.Toplevel):
-    def __init__(self, parent):
+    def __init__(self, parent, target_clip_idx=None):
         super().__init__(parent)
         self.parent = parent
         self.app = getattr(parent, "parent", parent)
         self.is_ar = getattr(self.app, "language_var", tk.StringVar(value="English")).get() == "العربية"
 
-        dlg_title = "🎨 تصحيح وتدرج ألوان الفيديو" if self.is_ar else "🎨 Video Color Correction & Grading"
+        self._target_clip_idx = None
+        self._target_clip = None
+        nle = getattr(self.app, "nle_project", None)
+        if nle and getattr(nle, "clips", None):
+            idx = target_clip_idx
+            if idx is None and hasattr(self.app, "_get_selected_or_active_clip_idx"):
+                idx = self.app._get_selected_or_active_clip_idx()
+            if idx is not None and 0 <= idx < len(nle.clips):
+                cand = nle.clips[idx]
+                if target_clip_idx is not None or cand.get("custom_color", False):
+                    self._target_clip_idx = idx
+                    self._target_clip = cand
+
+        if self._target_clip is not None:
+            clip_nm = self._target_clip.get("name", f"Clip {self._target_clip_idx + 1}")
+            dlg_title = (
+                f"🎨 تصحيح ألوان المقطع: {clip_nm}" if self.is_ar
+                else f"🎨 Clip Color Grading: {clip_nm}"
+            )
+        else:
+            dlg_title = "🎨 تصحيح وتدرج ألوان الفيديو" if self.is_ar else "🎨 Video Color Correction & Grading"
         self.title(dlg_title)
         if hasattr(self.app, "_apply_theme_to_toplevel"):
             self.app._apply_theme_to_toplevel(self)
@@ -52,7 +72,10 @@ class VideoColorDialog(tk.Toplevel):
 
         # Load existing config or default
         branding_cfg = getattr(self.app, "video_branding_config", {})
-        saved_color = branding_cfg.get("color_config", {})
+        if self._target_clip is not None and isinstance(self._target_clip.get("color_config"), dict):
+            saved_color = self._target_clip.get("color_config", {})
+        else:
+            saved_color = branding_cfg.get("color_config", {})
         self.current_config = dict(DEFAULT_COLOR_CONFIG)
         if isinstance(saved_color, dict):
             self.current_config.update(saved_color)
@@ -96,6 +119,7 @@ class VideoColorDialog(tk.Toplevel):
         self._canvas_img_h = 0
 
         self._initial_config = dict(self.current_config)
+        self._initial_custom_color = bool(self._target_clip.get("custom_color", False)) if self._target_clip is not None else False
         self.protocol("WM_DELETE_WINDOW", self.on_cancel)
 
         self._build_ui()
@@ -619,7 +643,9 @@ class VideoColorDialog(tk.Toplevel):
 
         # Update live player in background if video is playing/loaded
         if hasattr(self.app, "apply_video_color_adjustments"):
-            self.app.apply_video_color_adjustments(cfg)
+            if self._target_clip is not None:
+                self._target_clip["custom_color"] = True
+            self.app.apply_video_color_adjustments(cfg, clip_idx=self._target_clip_idx)
 
         # Cache graded version for instantaneous 60fps split dragging
         cfg_key = (id(self.base_image), tuple(sorted(cfg.items())), enabled)
@@ -847,13 +873,19 @@ class VideoColorDialog(tk.Toplevel):
             cfg["enabled"] = False
             is_active = False
 
-        # Update app branding config
-        if not hasattr(self.app, "video_branding_config") or not isinstance(self.app.video_branding_config, dict):
-            self.app.video_branding_config = {}
+        if self._target_clip is not None:
+            if hasattr(self.app, "nle_project") and hasattr(self.app.nle_project, "push_undo"):
+                self.app.nle_project.push_undo()
+            self._target_clip["custom_color"] = True
+            self._target_clip["color_config"] = cfg
+        else:
+            # Update app branding config
+            if not hasattr(self.app, "video_branding_config") or not isinstance(self.app.video_branding_config, dict):
+                self.app.video_branding_config = {}
 
-        self.app.video_branding_config["color_config"] = cfg
-        if hasattr(self.app, "settings") and isinstance(self.app.settings, dict):
-            self.app.settings["video_branding_config"] = self.app.video_branding_config
+            self.app.video_branding_config["color_config"] = cfg
+            if hasattr(self.app, "settings") and isinstance(self.app.settings, dict):
+                self.app.settings["video_branding_config"] = self.app.video_branding_config
 
         # Also synchronize main UI checkbutton if present
         if hasattr(self.app, "trim_color_var"):
@@ -866,7 +898,7 @@ class VideoColorDialog(tk.Toplevel):
             self.app._refresh_master_export_summary()
 
         if hasattr(self.app, "apply_video_color_adjustments"):
-            self.app.apply_video_color_adjustments(cfg)
+            self.app.apply_video_color_adjustments(cfg, clip_idx=self._target_clip_idx)
 
         if hasattr(self.app, "_sync_studio_color_controls"):
             self.app._sync_studio_color_controls()
@@ -875,6 +907,8 @@ class VideoColorDialog(tk.Toplevel):
 
     def on_cancel(self):
         # Revert live adjustment on the player
+        if self._target_clip is not None:
+            self._target_clip["custom_color"] = self._initial_custom_color
         if hasattr(self, "_initial_config") and hasattr(self.app, "apply_video_color_adjustments"):
-            self.app.apply_video_color_adjustments(self._initial_config)
+            self.app.apply_video_color_adjustments(self._initial_config, clip_idx=self._target_clip_idx)
         self.destroy()
