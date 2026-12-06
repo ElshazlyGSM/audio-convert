@@ -1185,7 +1185,19 @@ def attach_midpoint_poster(video_path, source_path=None, timestamp=None):
     return video_path
 
 
-def get_media_duration(source_path):
+_STREAM_COPY_AUDIO_CODECS = {
+    ".m4a": {"aac"},
+    ".aac": {"aac"},
+    ".mp3": {"mp3", "mp3float"},
+    ".opus": {"opus"},
+    ".flac": {"flac"},
+    ".ogg": {"vorbis"},
+    ".wma": {"wmav2"},
+}
+
+
+def probe_media_duration_and_audio_codec(source_path):
+    """Return (duration_seconds, first_audio_codec) for source_path in a single ffmpeg probe."""
     result = subprocess.run(
         [
             str(ffmpeg_executable()),
@@ -1201,7 +1213,83 @@ def get_media_duration(source_path):
         check=False,
         **hidden_subprocess_kwargs(),
     )
-    return parse_duration_seconds(result.stderr or result.stdout or "")
+    output = result.stderr or result.stdout or ""
+    duration = parse_duration_seconds(output)
+    match = re.search(r"Stream\s+#\d+:\d+[^:]*:\s*Audio:\s*([a-zA-Z0-9_]+)", output)
+    audio_codec = match.group(1).lower() if match else None
+    return duration, audio_codec
+
+
+def get_media_duration(source_path):
+    duration, _ = probe_media_duration_and_audio_codec(source_path)
+    return duration
+
+
+def _can_stream_copy_audio(audio_codec, output_ext, enhancement):
+    """Return True when the source audio stream can be copied directly without re-encoding."""
+    if enhancement != "Off" or not audio_codec:
+        return False
+    allowed = _STREAM_COPY_AUDIO_CODECS.get(output_ext)
+    return bool(allowed and audio_codec.lower() in allowed)
+
+
+def _run_ffmpeg_progress(
+    command,
+    duration,
+    temp_path,
+    progress_callback,
+    progress_index,
+    total_files,
+    source_path,
+    cancel_callback,
+):
+    """Run an ffmpeg command with unbuffered -progress pipe:1 parsing and cancellation support."""
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=1,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **hidden_subprocess_kwargs(),
+    )
+    register_active_process(process)
+    last_percent = -1
+    last_cb_time = 0.0
+    try:
+        for line in iter(process.stdout.readline, ""):
+            if cancellation_requested(cancel_callback):
+                stop_process(process)
+                remove_partial_output(temp_path)
+                raise CancelledError("Operation canceled")
+            key, separator, value = line.strip().partition("=")
+            if separator != "=" or key not in ("out_time_ms", "out_time_us") or not duration:
+                continue
+            try:
+                elapsed = int(value) / 1_000_000
+            except ValueError:
+                continue
+            percent = max(0, min(99, int((elapsed / duration) * 100)))
+            now_cb = time.monotonic()
+            if progress_callback and (
+                percent != last_percent or (elapsed > 0.5 and now_cb - last_cb_time >= 0.5)
+            ):
+                last_percent = percent
+                last_cb_time = now_cb
+                frac_val = round(max(0.0, min(99.9, (elapsed / duration) * 100.0)), 2)
+                progress_callback(progress_index, total_files, source_path, frac_val)
+
+        if cancellation_requested(cancel_callback):
+            stop_process(process)
+            remove_partial_output(temp_path)
+            raise CancelledError("Operation canceled")
+
+        stderr = process.stderr.read() if process.stderr else ""
+        return_code = process.wait()
+        return return_code, stderr
+    finally:
+        unregister_active_process(process)
 
 
 def ffmpeg_args_for(output_ext, quality):
@@ -1646,9 +1734,15 @@ def convert_audio(
     source_kind = "video" if source_path.suffix.lower() in VIDEO_EXTS else "audio"
     print(f"Converting {source_kind}: {source_path.name} -> {output_path.name}")
 
-    duration = get_media_duration(source_path)
+    duration, audio_codec = probe_media_duration_and_audio_codec(source_path)
     temp_path = temp_output_path(output_path)
-    command = [
+
+    input_discard_args = (
+        ["-discard:v", "all", "-discard:s", "all", "-discard:d", "all"]
+        if source_kind == "video"
+        else []
+    )
+    base_prefix = [
         str(ffmpeg_executable()),
         "-y",
         "-hide_banner",
@@ -1657,52 +1751,55 @@ def convert_audio(
         "-progress",
         "pipe:1",
         "-nostats",
+        *input_discard_args,
         "-i",
         str(source_path),
         "-vn",
-        *ffmpeg_filter_args(enhancement),
-        *ffmpeg_args_for(output_ext, quality),
-        str(temp_path),
+        "-sn",
+        "-dn",
     ]
-    process = subprocess.Popen(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        **hidden_subprocess_kwargs(),
-    )
 
-    last_percent = -1
-    last_cb_time = 0.0
-    for line in process.stdout:
-        if cancellation_requested(cancel_callback):
-            stop_process(process)
+    return_code = -1
+    stderr = ""
+    if _can_stream_copy_audio(audio_codec, output_ext, enhancement):
+        copy_command = [
+            *base_prefix,
+            "-map",
+            "0:a:0",
+            "-c:a",
+            "copy",
+            str(temp_path),
+        ]
+        return_code, stderr = _run_ffmpeg_progress(
+            copy_command,
+            duration,
+            temp_path,
+            progress_callback,
+            progress_index,
+            total_files,
+            source_path,
+            cancel_callback,
+        )
+        if return_code != 0:
             remove_partial_output(temp_path)
-            raise CancelledError("Operation canceled")
-        key, separator, value = line.strip().partition("=")
-        if separator != "=" or key not in ("out_time_ms", "out_time_us") or not duration:
-            continue
-        try:
-            elapsed = int(value) / 1_000_000
-        except ValueError:
-            continue
-        percent = max(0, min(99, int((elapsed / duration) * 100)))
-        now_cb = time.monotonic()
-        if progress_callback and (percent != last_percent or (percent == 0 and elapsed > 0.5 and now_cb - last_cb_time >= 0.5)):
-            last_percent = percent
-            last_cb_time = now_cb
-            frac_val = round((elapsed / duration) * 100.0, 2) if percent == 0 else float(percent)
-            progress_callback(progress_index, total_files, source_path, frac_val)
 
-    if cancellation_requested(cancel_callback):
-        stop_process(process)
-        remove_partial_output(temp_path)
-        raise CancelledError("Operation canceled")
-
-    stderr = process.stderr.read() if process.stderr else ""
-    return_code = process.wait()
+    if return_code != 0:
+        command = [
+            *base_prefix,
+            *ffmpeg_filter_args(enhancement),
+            *ffmpeg_args_for(output_ext, quality),
+            str(temp_path),
+        ]
+        return_code, stderr = _run_ffmpeg_progress(
+            command,
+            duration,
+            temp_path,
+            progress_callback,
+            progress_index,
+            total_files,
+            source_path,
+            cancel_callback,
+        )
 
     if progress_callback:
         progress_callback(progress_index + 1, total_files, source_path, 0)
@@ -1765,45 +1862,16 @@ def convert_video(
     temp_path = temp_output_path(output_path)
 
     def _execute_ffmpeg(cmd):
-        process = subprocess.Popen(
+        return _run_ffmpeg_progress(
             cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **hidden_subprocess_kwargs(),
+            duration,
+            temp_path,
+            progress_callback,
+            progress_index,
+            total_files,
+            source_path,
+            cancel_callback,
         )
-        last_percent = -1
-        last_cb_time = 0.0
-        for line in process.stdout:
-            if cancellation_requested(cancel_callback):
-                stop_process(process)
-                remove_partial_output(temp_path)
-                raise CancelledError("Operation canceled")
-            key, separator, value = line.strip().partition("=")
-            if separator != "=" or key not in ("out_time_ms", "out_time_us") or not duration:
-                continue
-            try:
-                elapsed = int(value) / 1_000_000
-            except ValueError:
-                continue
-            percent = max(0, min(99, int((elapsed / duration) * 100)))
-            now_cb = time.monotonic()
-            if progress_callback and (percent != last_percent or (percent == 0 and elapsed > 0.5 and now_cb - last_cb_time >= 0.5)):
-                last_percent = percent
-                last_cb_time = now_cb
-                frac_val = round((elapsed / duration) * 100.0, 2) if percent == 0 else float(percent)
-                progress_callback(progress_index, total_files, source_path, frac_val)
-
-        if cancellation_requested(cancel_callback):
-            stop_process(process)
-            remove_partial_output(temp_path)
-            raise CancelledError("Operation canceled")
-
-        stderr = process.stderr.read() if process.stderr else ""
-        return_code = process.wait()
-        return return_code, stderr
 
     used_stream_copy = False
     return_code = 0
@@ -3674,6 +3742,20 @@ def auto_suggest_silence_threshold(source_path):
     }
 
 
+def boost_audio_filters(gain_db, anti_clipping, enhancement, fade_in_sec, fade_out_sec, duration):
+    filters = list(ENHANCEMENT_PRESETS[normalize_enhancement(enhancement)])
+    filters.append(f"volume={gain_db:.1f}dB")
+    if anti_clipping:
+        filters.append("alimiter=limit=0.98:level=false:latency=true")
+    if fade_in_sec > 0:
+        filters.append(f"afade=t=in:st=0:d={fade_in_sec:.2f}")
+    if fade_out_sec > 0 and duration > 0:
+        fade = min(fade_out_sec, duration)
+        if fade >= 0.005:
+            filters.append(f"afade=t=out:st={duration - fade:.2f}:d={fade:.2f}")
+    return filters
+
+
 def boost_audio_volume(
     source_path,
     gain_db=6.0,
@@ -3724,20 +3806,10 @@ def boost_audio_volume(
     is_video = source_path.suffix.lower() in VIDEO_EXTS
     duration = get_media_duration(source_path) or 0
 
-    filter_parts = []
-    enh_str = ffmpeg_audio_filter_str(enhancement)
-    if enh_str:
-        filter_parts.append(enh_str)
-    if abs(actual_gain) >= 0.05 or not filter_parts:
-        filter_parts.append(f"volume={actual_gain:.1f}dB")
-    if anti_clipping:
-        filter_parts.append("alimiter=limit=0.98")
-    if fade_in_sec and float(fade_in_sec) > 0:
-        filter_parts.append(f"afade=t=in:st=0:d={float(fade_in_sec):.2f}")
-    if fade_out_sec and float(fade_out_sec) > 0 and duration > float(fade_out_sec):
-        st_out = max(0.0, duration - float(fade_out_sec))
-        filter_parts.append(f"afade=t=out:st={st_out:.2f}:d={float(fade_out_sec):.2f}")
-    af_string = ",".join(filter_parts)
+    af_string = ",".join(boost_audio_filters(
+        actual_gain, anti_clipping, enhancement, float(fade_in_sec or 0),
+        float(fade_out_sec or 0), duration,
+    ))
 
     if output_ext is None or output_ext.lower() in ("original", "auto"):
         target_ext = source_path.suffix.lower()

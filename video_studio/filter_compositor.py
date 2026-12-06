@@ -655,7 +655,6 @@ def export_styled_video(
             ffmpeg_exe = str(convert.ffmpeg_executable())
         except Exception:
             for cand in [
-                Path("E:/Songs/tools/ffmpeg-essentials/ffmpeg-8.1.2-essentials_build/bin/ffmpeg.exe"),
                 Path("ffmpeg.exe"),
             ]:
                 if cand.exists():

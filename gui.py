@@ -271,13 +271,25 @@ TRANSLATIONS = {
         "tab_youtube": "📥 YouTube Download",
         "volume_group": "Audio Amplification & Volume Booster",
         "volume_analysis_group": "Audio Level Analysis",
+        "volume_idle": "Analyze the selected file to see its average and peak levels.",
+        "volume_presets": "Gain presets",
+        "mastering_preview": "Live Audio Preview",
+        "mastering_select_file": "Choose an audio or video file",
+        "mastering_play": "▶ Play",
+        "mastering_pause": "Ⅱ Pause",
+        "mastering_stop": "■ Stop",
+        "mastering_original": "Listen to original",
+        "mastering_peak": "Peak level",
+        "mastering_clipping": "Clipping",
+        "mastering_preview_error": "Could not play the audio from this file. See the log for details.",
+        "mastering_export_format": "Save format",
         "detect_volume": "Analyze Volume",
         "detecting_volume": "Analyzing audio volume...",
         "volume_current_level": "Current Mean: {mean} dB | Peak: {max} dB",
         "volume_suggested": "Suggested Clean Boost: +{gain} dB",
         "volume_gain_label": "Volume Gain:",
         "volume_anti_clipping": "Anti-Clipping Limiter (Prevents Distortion)",
-        "volume_normalize_peak": "Auto Clean Peak to 0 dB (Maximum Clarity)",
+        "volume_normalize_peak": "Set Gain Automatically",
         "boost_save": "Apply Mastering & Save Audio",
         "boosting_volume": "Mastering & boosting audio...",
         "volume_boosted_success": "Saved mastered audio: {filename}",
@@ -556,13 +568,25 @@ TRANSLATIONS = {
         "tab_youtube": "📥 تحميل من يوتيوب",
         "volume_group": "تضخيم وهندسة الصوت الذكية",
         "volume_analysis_group": "فحص وتحليل مستوى الصوت الحالي",
+        "volume_idle": "افحص الملف المختار لعرض متوسط مستوى الصوت وأعلى ذروة.",
+        "volume_presets": "درجات التضخيم",
+        "mastering_preview": "معاينة الصوت المباشرة",
+        "mastering_select_file": "اختر ملف صوت أو فيديو",
+        "mastering_play": "▶ تشغيل",
+        "mastering_pause": "Ⅱ إيقاف مؤقت",
+        "mastering_stop": "■ إيقاف",
+        "mastering_original": "سماع الصوت الأصلي",
+        "mastering_peak": "ذروة الصوت",
+        "mastering_clipping": "قصّ الإشارة",
+        "mastering_preview_error": "تعذّر تشغيل صوت هذا الملف. راجع السجل لمعرفة التفاصيل.",
+        "mastering_export_format": "صيغة الحفظ",
         "detect_volume": "فحص مستوى الصوت",
         "detecting_volume": "جاري فحص مستوى صوت الملف...",
         "volume_current_level": "متوسط الصوت: {mean} dB | أعلى ذروة: {max} dB",
         "volume_suggested": "الزيادة النقية المقترحة: +{gain} dB",
         "volume_gain_label": "نسبة تضخيم الصوت:",
         "volume_anti_clipping": "حماية من الخربشة والقص (Anti-Clipping Limiter)",
-        "volume_normalize_peak": "رفع تلقائي ذكي لأعلى صوت نقي (Auto Peak)",
+        "volume_normalize_peak": "ضبط التضخيم تلقائيًا",
         "boost_save": "تطبيق هندسة الصوت والحفظ الآن",
         "boosting_volume": "جاري هندسة وتضخيم الصوت وحفظه...",
         "volume_boosted_success": "تم حفظ الملف بالصوت المحسّن: {filename}",
@@ -922,6 +946,7 @@ class SongCoverApp(
         self.fullscreen_grid = None
         self.fullscreen_controls_hidden = False
         self.run_started_at = None
+        self.busy = False
 
         # Universal App-Wide Undo/Redo Engine & Step Auto-Save
         self._app_undo_stack: List[Dict[str, Any]] = []
@@ -1831,6 +1856,8 @@ class SongCoverApp(
                 self._draw_player_visual_timeline()
             except Exception:
                 pass
+        if hasattr(self, "_mastering_meter"):
+            self._draw_mastering_meter()
 
         # Windows immersive dark titlebar for the root window
         self._set_window_immersive_dark_mode(self, is_dark)
@@ -4666,6 +4693,7 @@ class SongCoverApp(
         self.i18n_widgets["video_only_group"].configure(text=self.text("video_options"))
         self.i18n_widgets["volume_analysis_group"].configure(text=self.text("volume_analysis_group"))
         self.i18n_widgets["volume_group"].configure(text=self.text("volume_group"))
+        self._refresh_mastering_language()
         self.i18n_widgets["media_player_group"].configure(text=self.text("media_player_group"))
         self.i18n_widgets["tools_group"].configure(text=self.text("trim_group"))
         if "trim_style_group" in self.i18n_widgets:
@@ -4698,14 +4726,14 @@ class SongCoverApp(
         if "boost_enhance_label" in self.i18n_widgets:
             self.i18n_widgets["boost_enhance_label"].configure(text=self.text("enhance"))
         if "fade_in_label" in self.i18n_widgets:
-            self.i18n_widgets["fade_in_label"].configure(text=self.text("audio_fade_in"))
+            self.i18n_widgets["fade_in_label"].configure(text=self.text("fade_in_label"))
         if "fade_out_label" in self.i18n_widgets:
-            self.i18n_widgets["fade_out_label"].configure(text=self.text("audio_fade_out"))
+            self.i18n_widgets["fade_out_label"].configure(text=self.text("fade_out_label"))
         self.i18n_widgets["video_format_label"].configure(text=self.text("video_format"))
         self.i18n_widgets["video_compression_label"].configure(text=self.text("video_compression"))
         self.i18n_widgets["video_resolution_label"].configure(text=self.text("video_resolution"))
         self.i18n_widgets["volume_gain_label"].configure(text=self.text("volume_gain_label"))
-        self.i18n_widgets["boost_fmt_label"].configure(text=self.text("format"))
+        self.i18n_widgets["boost_fmt_label"].configure(text=self.text("mastering_export_format"))
         self.i18n_widgets["timeline_label"].configure(text=self.text("timeline"))
         self.i18n_widgets["speed_label"].configure(text=self.text("speed"))
         self.i18n_widgets["volume_label"].configure(text=self.text("volume"))
@@ -5750,6 +5778,8 @@ class SongCoverApp(
             return
         try:
             selected_tab = self.notebook.select()
+            if selected_tab != str(self.tab_volume) and self._mastering_player is not None:
+                self._stop_mastering_preview()
             if getattr(self, "_export_ui_locked", False):
                 if selected_tab != str(self.tab_player):
                     self.notebook.select(self.tab_player)
@@ -5948,6 +5978,8 @@ class SongCoverApp(
                 self.video_estimate_var.set(f"{prefix}{convert.human_size(estimate)}")
             else:
                 self.video_estimate_var.set("الحجم التقريبي غير معروف" if is_ar else "Est. unknown")
+            if not getattr(self, "_is_restoring_state", False):
+                self.trigger_step_autosave()
         except Exception:
             self.video_estimate_var.set("")
 
@@ -6065,6 +6097,7 @@ class SongCoverApp(
         output_base = source_path.parent if source_path.is_file() else source_path
         self.output_dir = output_base / "output"
         self.media_files = convert.collect_media_files(self.input_path, self.output_dir)
+        self._refresh_mastering_files()
         if hasattr(self, "export_custom_name_var"):
             self.export_custom_name_var.set("")
         if hasattr(self, "export_scope_var"):
@@ -6122,9 +6155,10 @@ class SongCoverApp(
                 self._sync_studio_color_controls()
             if hasattr(self, "lbl_studio_color_diag"):
                 self.lbl_studio_color_diag.configure(text="")
-            # Clean import: reset transitions configuration so new media starts clean
+            # Clean import: reset transitions & keyframes configuration so new media starts clean
             if hasattr(self, "video_branding_config") and isinstance(self.video_branding_config, dict):
                 self.video_branding_config["transitions_config"] = dict(DEFAULT_TRANSITIONS_CONFIG)
+                self.video_branding_config["video_keyframes"] = []
             if hasattr(self, "trans_enable_var"):
                 self.trans_enable_var.set(False)
             if hasattr(self, "refresh_video_transitions_panel"):
@@ -6170,7 +6204,7 @@ class SongCoverApp(
         self.video_estimate_var.set("جاري الفحص..." if is_ar else "Probing...")
 
         if source_path.is_file() and source_path.suffix.lower() in convert.VIDEO_EXTS:
-            if hasattr(self, "notebook") and hasattr(self, "tab_player"):
+            if self.notebook.select() != str(self.tab_volume):
                 try:
                     self.notebook.select(self.tab_player)
                 except Exception:
@@ -6262,6 +6296,8 @@ class SongCoverApp(
                 self.video_estimate_var.set(f"{prefix}{convert.human_size(estimate)}")
             else:
                 self.video_estimate_var.set("الحجم التقريبي غير معروف" if is_ar else "Est. unknown")
+            if not getattr(self, "_is_restoring_state", False):
+                self.trigger_step_autosave()
 
         self.run_on_main_thread(_apply_info)
 
@@ -6872,16 +6908,27 @@ class SongCoverApp(
             saved_time = rec_data.get("saved_at_readable", "")
             is_ar = self.language_var.get() == "العربية"
 
+            was_crash = not bool(rec_data.get("clean_exit", True))
             title = "استعادة جلسة عمل سابقة" if is_ar else "Recover Previous Session"
+            ar_header = (
+                "تم العثور على جلسة عمل سابقة غير محفوظة (أُغلق البرنامج فجأة):"
+                if was_crash
+                else "تم العثور على جلسة عمل سابقة:"
+            )
+            en_header = (
+                "An unsaved previous session was recovered (app closed unexpectedly):"
+                if was_crash
+                else "A previous session was found:"
+            )
             msg = (
-                f"تم العثور على جلسة عمل سابقة غير محفوظة (أُغلق البرنامج فجأة):\n\n"
+                f"{ar_header}\n\n"
                 f"\u200f📁 اسم الفيديو:\u200f \u202a{m_path.name}\u202c\n"
                 f"\u200f✂️ عدد المقاطع في التايم لاين:\u200f {n_clips} مقاطع\n"
                 f"\u200f⏱️ تاريخ آخر حفظ:\u200f \u202a{saved_time}\u202c\n\n"
                 f"هل تود استعادة جميع التعديلات ومتابعة العمل من حيث توقفت؟"
                 if is_ar
                 else
-                f"An unsaved previous session was recovered (app closed unexpectedly):\n\n"
+                f"{en_header}\n\n"
                 f"📁 Video: {m_path.name}\n"
                 f"✂️ Timeline Clips: {n_clips} clips\n"
                 f"⏱️ Last Autosave: {saved_time}\n\n"
@@ -10614,6 +10661,7 @@ class SongCoverApp(
             self._export_locked_widget_states.clear()
 
     def _set_busy(self, busy):
+        self.busy = bool(busy)
         widget_state = "disabled" if busy else "normal"
         combo_state = "disabled" if busy else "readonly"
         for widget in self.busy_widgets:
@@ -10706,10 +10754,11 @@ class SongCoverApp(
         now = time.monotonic()
         elapsed_total = max(0.1, now - self.run_started_at)
 
-        # Sliding window samples over the last 15 seconds
+        # Sliding window samples over the last 15 seconds (only record actual progress advances)
         if not hasattr(self, "_progress_samples") or self._progress_samples is None:
             self._progress_samples = []
-        self._progress_samples.append((now, progress_units))
+        if not self._progress_samples or progress_units > self._progress_samples[-1][1]:
+            self._progress_samples.append((now, progress_units))
         self._progress_samples = [s for s in self._progress_samples if now - s[0] <= 15.0]
 
         sliding_rate = 0.0
@@ -10889,6 +10938,7 @@ class SongCoverApp(
         mark_clean_exit()
         self._save_settings()
         self._exit_video_fullscreen()
+        self._stop_mastering_preview()
         self.stop_playback()
         if hasattr(self, "fast_preview") and self.fast_preview:
             try:
@@ -10985,7 +11035,9 @@ class SongCoverApp(
             except Exception:
                 pass
 
-        if self._single_media_file_selected() or (hasattr(self, "loaded_media_path") and self.loaded_media_path):
+        if self.notebook.select() == str(self.tab_volume):
+            self._toggle_mastering_preview()
+        elif self._single_media_file_selected() or (hasattr(self, "loaded_media_path") and self.loaded_media_path):
             self.toggle_play_pause()
 
         return "break"
@@ -11085,6 +11137,10 @@ class SongCoverApp(
             is_s_key = (kc == 83) or (k in ("s", "arabic_seen", "seen", "\u0633"))
             is_d_key = (kc == 68) or (k in ("d", "arabic_yeh", "yeh", "\u064a"))
 
+            in_mastering_tab = self.notebook.select() == str(self.tab_volume)
+            if in_mastering_tab and self._handle_mastering_seek_key(event) == "break":
+                return "break"
+
             if ctrl_held:
                 # Universal REDO: Ctrl + Shift + Z  OR  Ctrl + Y
                 if (shift_held and is_z_key) or (not shift_held and is_y_key):
@@ -11110,7 +11166,12 @@ class SongCoverApp(
 
             if k == "space" or kc == 32:
                 return self._handle_space_toggle(event)
-            elif is_a_key:
+            if in_mastering_tab:
+                if is_s_key:
+                    self._toggle_mastering_preview()
+                    return "break"
+                return
+            if is_a_key:
                 self.adjust_playback_speed_step(-1)
                 return "break"
             elif is_s_key:

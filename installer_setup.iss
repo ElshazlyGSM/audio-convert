@@ -51,6 +51,8 @@ ShowLanguageDialog=yes
 ; User privileges (Installs for current user or all users without requiring admin prompt)
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+ArchitecturesAllowed=x64
+ArchitecturesInstallIn64BitMode=x64
 
 [Languages]
 Name: "arabic"; MessagesFile: "compiler:Languages\Arabic.isl"; InfoBeforeFile: "installer_info_ar.txt"
@@ -61,9 +63,6 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "dist\ClipCraftStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "C:\Program Files\VideoLAN\VLC\libvlc.dll"; DestDir: "{app}\vlc"; Flags: ignoreversion
-Source: "C:\Program Files\VideoLAN\VLC\libvlccore.dll"; DestDir: "{app}\vlc"; Flags: ignoreversion
-Source: "C:\Program Files\VideoLAN\VLC\plugins\*"; DestDir: "{app}\vlc\plugins"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"

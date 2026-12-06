@@ -1,10 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('app_icon.ico', '.'), ('app_icon.png', '.'), ('fonts', 'fonts')]
-binaries = [('E:\\Songs\\tools\\ffmpeg-essentials\\ffmpeg-8.1.2-essentials_build\\bin\\ffmpeg.exe', '.'), ('E:\\Songs\\tools\\ffmpeg-essentials\\ffmpeg-8.1.2-essentials_build\\bin\\ffprobe.exe', '.')]
+ROOT = Path(SPECPATH).resolve()
+FFMPEG_DIR = ROOT / 'tools' / 'ffmpeg-essentials'
+ffmpeg = next(FFMPEG_DIR.rglob('ffmpeg.exe'), None) if FFMPEG_DIR.exists() else None
+ffprobe = next(FFMPEG_DIR.rglob('ffprobe.exe'), None) if FFMPEG_DIR.exists() else None
+mpv = ROOT / 'tools' / 'mpv' / 'libmpv-2.dll'
+missing = [str(path) for path in (ffmpeg, ffprobe, mpv) if path is None or not path.is_file()]
+if missing:
+    raise FileNotFoundError('Required bundled runtime files are missing: ' + ', '.join(missing))
+
+datas = [(str(ROOT / 'app_icon.ico'), '.'), (str(ROOT / 'app_icon.png'), '.'), (str(ROOT / 'fonts'), 'fonts')]
+binaries = [(str(ffmpeg), '.'), (str(ffprobe), '.'), (str(mpv), '.')]
 hiddenimports = []
-binaries += [('tools/mpv/libmpv-2.dll', '.')]
 tmp_ret = collect_all('yt_dlp')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('faster_whisper')

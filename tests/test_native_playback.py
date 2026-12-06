@@ -9,6 +9,7 @@ import subprocess
 import time
 import unittest
 
+from convert import boost_audio_filters
 from video_studio import media_backend as backend
 from video_studio.timeline_engine import NLEProjectState, FastVideoPreviewProvider
 from ui_modules.playback_sync import PlaybackSyncMixin
@@ -205,6 +206,36 @@ class NativeTests(unittest.TestCase):
         self.assertFalse(self.app._is_playing())
         self.assertEqual(self.app.nle_playhead_sec, 0)
         self.assertEqual(len(self.app.callbacks), 0)
+
+    def test_mastering_gain_and_limiter_update_during_playback(self):
+        player = backend.AudioMasteringPlayer(audio_output="null")
+        media = backend.Media(MEDIA)
+        media.audio_only = True
+
+        def wait_for_peak(low, high, after=0.0):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                snap = player.snapshot()
+                self.assertIsNone(snap.error)
+                peak = player.peak_db()
+                if snap.playing and snap.seconds > after and low < peak < high:
+                    return snap.seconds
+                time.sleep(.02)
+            self.fail(f"Peak did not reach ({low}, {high}) dBFS while playing")
+
+        try:
+            player.set_media(media)
+            player.set_filters(boost_audio_filters(0, False, "Off", 0, 0, 12))
+            player.play()
+            original = wait_for_peak(-20, -16)
+            player.set_filters(boost_audio_filters(25, False, "Off", 0, 0, 12))
+            boosted = wait_for_peak(4, 10, after=original)
+            player.set_time(4000)
+            boosted = wait_for_peak(4, 10, after=max(3.9, boosted))
+            player.set_filters(boost_audio_filters(25, True, "Off", 0, 0, 12))
+            wait_for_peak(-.4, 0, after=boosted)
+        finally:
+            player.release()
 
     def test_long_gop_paused_preview_reaches_requested_frame(self):
         provider = FastVideoPreviewProvider()

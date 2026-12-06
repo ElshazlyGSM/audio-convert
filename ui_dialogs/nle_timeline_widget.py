@@ -2779,12 +2779,35 @@ class DaVinciTimelinePanel(ttk.Frame):
                     c.create_rectangle(a_dx0, a1_y0 + 2, min(a_dx1, a_dx0 + 4), a1_y1 - 2, fill="#ffffff", outline="")
                     c.create_rectangle(max(a_dx0, a_dx1 - 5), a1_y0 + 2, a_dx1 - 1, a1_y1 - 2, fill="#ffffff", outline="")
 
-                avail_aw = a_dx1 - a_dx0 - 10
+                avail_aw = a_dx1 - a_dx0 - 16
                 if avail_aw > 36:
                     a_lbl = "🔇 صامت" if (clip_muted and ar) else ("🔇 Muted" if clip_muted else f"{clip.get('name', 'Audio')}")
-                    # Subtle dark text shadow for high contrast readability against waveform
-                    c.create_text(a_dx0 + 7, a1_y1 - 8, text=a_lbl[: max(4, int(avail_aw / 6.5))], anchor="w", fill="#0d1b11", font=("Segoe UI", 8, "bold"))
-                    c.create_text(a_dx0 + 6, a1_y1 - 9, text=a_lbl[: max(4, int(avail_aw / 6.5))], anchor="w", fill="#ffffff", font=("Segoe UI", 8, "bold"))
+                    a_txt = a_lbl[: max(4, int(avail_aw / 6.5))]
+                    if clip_muted:
+                        c.create_text(a_dx0 + 7, a1_y1 - 8, text=a_txt, anchor="w", fill="#0d1b11", font=("Segoe UI", 8, "bold"))
+                        c.create_text(a_dx0 + 6, a1_y1 - 9, text=a_txt, anchor="w", fill="#ffffff", font=("Segoe UI", 8, "bold"))
+                    else:
+                        txt_id = c.create_text(
+                            a_dx0 + 9,
+                            a1_y1 - 10,
+                            text=a_txt,
+                            anchor="w",
+                            fill="#000000",
+                            font=("Segoe UI", 8, "bold"),
+                        )
+                        bbox = c.bbox(txt_id)
+                        if bbox:
+                            bx0 = max(a_dx0 + 4, bbox[0] - 4)
+                            by0 = max(a1_y0 + 3, bbox[1] - 1)
+                            bx1 = min(a_dx1 - 4, bbox[2] + 4)
+                            by1 = min(a1_y1 - 3, bbox[3] + 1)
+                            bg_id = c.create_rectangle(
+                                bx0, by0, bx1, by1,
+                                fill="#d8f5e3",
+                                outline="#1b4332",
+                                width=1,
+                            )
+                            c.tag_raise(txt_id, bg_id)
 
             if idx > 0:
                 if self.HEADER_W <= vx0 <= cw:

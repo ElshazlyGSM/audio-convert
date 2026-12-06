@@ -412,3 +412,52 @@ class MediaPlayer:
         if self.handle:
             self.lib.mpv_terminate_destroy(self.handle)
             self.handle = None
+
+
+class AudioMasteringPlayer(MediaPlayer):
+    """Audio-only audition using the same FFmpeg filters as mastering export."""
+
+    def __init__(self, *, audio_output=None):
+        super().__init__(audio_output=audio_output, video_output="null")
+        self._mastering_filters = ()
+        self._mastering_graph_filters = ()
+
+    def set_filters(self, filters):
+        filters = tuple(filters)
+        if filters == self._mastering_filters:
+            return
+
+        gain = next(item for item in filters if item.startswith("volume="))
+        old = self._mastering_filters
+        if self._file_loaded and not self._waiting_restart and old and len(old) == len(filters) and all(
+            before == after or (before.startswith("volume=") and after == gain)
+            for before, after in zip(old, filters)
+        ):
+            try:
+                self._command("af-command", "mastering", "volume", gain.split("=", 1)[1],
+                              "volume@mastering_gain")
+            except RuntimeError:
+                self._set_mastering_graph(filters)
+        else:
+            self._set_mastering_graph(filters)
+        self._mastering_filters = filters
+
+    def _set_mastering_graph(self, filters):
+        graph = [item.replace("volume=", "volume@mastering_gain=", 1) if item.startswith("volume=") else item
+                 for item in filters]
+        meter = "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level"
+        self._set("af", "@mastering:lavfi=[" + ",".join((*graph, meter)) + "]")
+        self._mastering_graph_filters = filters
+
+    def set_time(self, milliseconds):
+        # A seek rebuilds lavfi from its original options, so persist live
+        # volume changes in the graph specification before seeking.
+        if self._mastering_filters != self._mastering_graph_filters:
+            self._set_mastering_graph(self._mastering_filters)
+        super().set_time(milliseconds)
+
+    def has_audio(self):
+        return not self._file_loaded or self._get("aid", "no") != "no"
+
+    def peak_db(self):
+        return self._number("af-metadata/mastering/lavfi.astats.Overall.Peak_level", float("-inf"))

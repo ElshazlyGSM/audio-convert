@@ -77,7 +77,7 @@ def has_recoverable_session() -> Tuple[bool, Optional[Dict[str, Any]]]:
     Validates that:
     1. The autosave file exists and can be parsed.
     2. The source media file path still exists on the user's filesystem.
-    3. The session was either abnormally closed (clean_exit == False) or contains timeline clips/edits.
+    Any opened media file is considered a recoverable session.
     """
     data = load_session_state()
     if not data:
@@ -91,15 +91,7 @@ def has_recoverable_session() -> Tuple[bool, Optional[Dict[str, Any]]]:
     if not media_path.exists():
         return False, None
 
-    nle = data.get("nle_project", {})
-    clips = nle.get("clips", [])
-    has_meaningful_work = len(clips) > 1 or bool(nle.get("text_items")) or bool(nle.get("media_items"))
-    was_crash = not bool(data.get("clean_exit", True))
-
-    if was_crash or has_meaningful_work:
-        return True, data
-
-    return False, None
+    return True, data
 
 
 def mark_clean_exit() -> bool:
