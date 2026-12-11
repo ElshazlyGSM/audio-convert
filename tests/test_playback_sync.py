@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from ui_modules.playhead_engine import PlayheadSyncEngine
+from ui_modules.playback_sync import PlaybackSyncMixin
 from video_studio.timeline_engine import NLEProjectState
 
 
@@ -10,6 +11,68 @@ def clip(start=0, end=10, tl=0, speed=1, **extra):
     duration = (end - start) / speed
     return dict(src_start=start, src_end=end, tl_start=tl, tl_end=tl + duration,
                 tl_dur=duration, speed=speed, **extra)
+
+
+class PreviewPlayer:
+    def __init__(self):
+        self.equalizer = None
+
+    def get_rate(self):
+        return 1.0
+
+    def set_rate(self, _rate):
+        pass
+
+    def set_equalizer(self, equalizer):
+        self.equalizer = equalizer
+
+    def audio_set_mute(self, _muted):
+        pass
+
+    def audio_set_volume(self, _volume):
+        pass
+
+    def audio_set_delay(self, _delay):
+        pass
+
+
+class PreviewApp(PlaybackSyncMixin):
+    def __init__(self):
+        self.media_player = PreviewPlayer()
+        self.nle_project = SimpleNamespace(track_enabled={"A1": True}, clips=[])
+        self.active_playback_clip_idx = 0
+        self.volume_var = SimpleNamespace(get=lambda: 100)
+        self.boost_gain_var = SimpleNamespace(get=lambda: 0.0)
+        self.enhancement_key = "Podcast voice"
+        self.enhancement_var = SimpleNamespace(get=lambda: "صوت بودكاست")
+
+    def selected_playback_speed(self):
+        return 1.0
+
+    def selected_enhancement(self):
+        return self.enhancement_key
+
+    def _is_a1_shifted(self):
+        return False
+
+
+class AudioPreviewTests(unittest.TestCase):
+    def test_arabic_preset_uses_canonical_equalizer_mapping(self):
+        class Equalizer:
+            def __init__(self):
+                self.bands = {}
+
+            def set_preamp(self, _value):
+                pass
+
+            def set_amp_at_index(self, index, value):
+                self.bands[index] = value
+
+        app = PreviewApp()
+        with patch("ui_modules.playback_sync.vlc", SimpleNamespace(AudioEqualizer=Equalizer)):
+            app._apply_active_clip_playback_fx()
+
+        self.assertEqual(app.media_player.equalizer.bands, {0: -2.0, 4: 3.0, 5: 5.0, 6: 4.0})
 
 
 class ClockTests(unittest.TestCase):

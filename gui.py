@@ -1022,7 +1022,12 @@ class SongCoverApp(
         self.custom_cover_path = None
         self.custom_cover_text_var = tk.StringVar()
         self._cover_thumb_photo = None
-        self.enhancement_key = "Off"
+        enhancement_key = self.settings.get("enhancement_key", "Off")
+        self.enhancement_key = (
+            enhancement_key
+            if isinstance(enhancement_key, str) and enhancement_key in convert.ENHANCEMENT_PRESETS
+            else "Off"
+        )
         self.enhancement_var = tk.StringVar(value="Off")
         self.format_options = [
             f"{ext} - {info['label']}" for ext, info in convert.OUTPUT_FORMATS.items()
@@ -1286,6 +1291,7 @@ class SongCoverApp(
         self.settings["video_format"] = self.video_format_key
         self.settings["video_compression"] = self.video_compression_key
         self.settings["video_resolution"] = self.video_resolution_key
+        self.settings["enhancement_key"] = self.enhancement_key
         self.settings["subtitle_style"] = getattr(self, "subtitle_style", {})
         self.settings["video_branding_config"] = getattr(self, "video_branding_config", {})
         self.settings["silence_config"] = {
@@ -2265,6 +2271,69 @@ class SongCoverApp(
         scrollbar.grid(row=0, column=1, sticky="ns")
         self.log.configure(yscrollcommand=scrollbar.set)
 
+        def _copy_log_selection(_e=None):
+            try:
+                if self.log.tag_ranges("sel"):
+                    txt = self.log.get("sel.first", "sel.last")
+                else:
+                    txt = self.log.get("1.0", "end-1c")
+                if txt:
+                    self.clipboard_clear()
+                    self.clipboard_append(txt)
+                    self.update_idletasks()
+            except Exception:
+                pass
+            return "break"
+
+        def _select_all_log(_e=None):
+            try:
+                self.log.tag_add("sel", "1.0", "end-1c")
+            except Exception:
+                pass
+            return "break"
+
+        def _show_log_context_menu(event):
+            try:
+                ar = getattr(self, "language_var", None) and self.language_var.get() == "العربية"
+                menu = tk.Menu(self.log, tearoff=0)
+                has_sel = bool(self.log.tag_ranges("sel"))
+                menu.add_command(
+                    label=("📋 نسخ المحدد (Ctrl+C)" if ar else "📋 Copy Selected (Ctrl+C)"),
+                    state="normal" if has_sel else "disabled",
+                    command=lambda: _copy_log_selection(),
+                )
+                menu.add_command(
+                    label=("📄 نسخ السجل بالكامل" if ar else "📄 Copy All Log"),
+                    command=lambda: (
+                        self.clipboard_clear(),
+                        self.clipboard_append(self.log.get("1.0", "end-1c")),
+                        self.update_idletasks(),
+                    ),
+                )
+                menu.add_separator()
+                menu.add_command(
+                    label=("🔘 تحديد الكل (Ctrl+A)" if ar else "🔘 Select All (Ctrl+A)"),
+                    command=lambda: _select_all_log(),
+                )
+                menu.tk_popup(event.x_root, event.y_root)
+            except Exception:
+                pass
+
+        def _on_log_ctrl_keypress(event):
+            kc = getattr(event, "keycode", None)
+            ks = str(getattr(event, "keysym", "") or "").lower()
+            if kc == 67 or ks == "c":
+                return _copy_log_selection(event)
+            if kc == 65 or ks == "a":
+                return _select_all_log(event)
+
+        self.log.bind("<Control-KeyPress>", _on_log_ctrl_keypress)
+        self.log.bind("<Control-c>", _copy_log_selection)
+        self.log.bind("<Control-C>", _copy_log_selection)
+        self.log.bind("<Control-a>", _select_all_log)
+        self.log.bind("<Control-A>", _select_all_log)
+        self.log.bind("<Button-3>", _show_log_context_menu)
+
         self.log_visible = False
         self.log_frame.grid_remove()
 
@@ -2390,7 +2459,7 @@ class SongCoverApp(
             width=18,
         )
         self.enhancement_combo.grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=(0, 8))
-        self.enhancement_combo.bind("<<ComboboxSelected>>", lambda _event: self._remember_enhancement_key())
+        self.enhancement_combo.bind("<<ComboboxSelected>>", self._on_enhancement_changed)
 
         # Checkboxes in a compact 2x2 grid
         chk_grid = ttk.Frame(audio_panel)
@@ -3803,7 +3872,7 @@ class SongCoverApp(
             state="readonly",
         )
         self.studio_enhance_combo.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(4, 0), pady=3)
-        self.studio_enhance_combo.bind("<<ComboboxSelected>>", lambda _e: (self._remember_enhancement_key(), self._refresh_master_export_summary()))
+        self.studio_enhance_combo.bind("<<ComboboxSelected>>", self._on_enhancement_changed)
 
         self.lbl_studio_gain = ttk.Label(self.ctx_frame_audio, text="تكبير الصوت dB:" if is_ar else "Gain Boost dB:")
         self.lbl_studio_gain.grid(row=2, column=0, sticky="w", pady=3)
@@ -5990,6 +6059,14 @@ class SongCoverApp(
             if label == selected_label:
                 self.enhancement_key = key
                 return
+
+    def _on_enhancement_changed(self, _event=None):
+        self._remember_enhancement_key()
+        if getattr(self, "media_player", None):
+            self._apply_active_clip_playback_fx()
+        if hasattr(self, "_refresh_master_export_summary"):
+            self._refresh_master_export_summary()
+        self._save_settings()
 
     def _remember_video_format_key(self):
         selected_label = self.video_format_var.get()
@@ -10607,6 +10684,7 @@ class SongCoverApp(
             exempt = {
                 getattr(self, "btn_master_export", None),
                 getattr(self, "btn_cancel_progress", None),
+                getattr(self, "chk_shutdown_after_export", None),
             }
             interactive_types = (
                 tk.Button, ttk.Button,

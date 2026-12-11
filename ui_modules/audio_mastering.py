@@ -132,7 +132,7 @@ class AudioMasteringMixin:
             width=18,
         )
         self.boost_enhancement_combo.grid(row=0, column=3, sticky="ew", padx=(6, 0), pady=(0, 6))
-        self.boost_enhancement_combo.bind("<<ComboboxSelected>>", lambda _event: self._remember_enhancement_key())
+        self.boost_enhancement_combo.bind("<<ComboboxSelected>>", self._on_enhancement_changed)
 
         fade_frame = ttk.Frame(fmt_row)
         fade_frame.grid(row=1, column=0, columnspan=4, sticky="w", pady=(2, 0))

@@ -994,12 +994,12 @@ def build_xfade_filter_chains(
 
     # If no transitions are active, use fast single-pass concat
     if not any_active_trans:
-        v_inputs = "".join(f"[{v_seg_prefix}{i}]" for i in range(n_segs))
         chains = []
         if has_audio:
-            a_inputs = "".join(f"[{a_seg_prefix}{i}]" for i in range(n_segs))
-            chains.append(f"{v_inputs}{a_inputs}concat=n={n_segs}:v=1:a=1[{v_out_label}][{a_out_label}]")
+            va_inputs = "".join(f"[{v_seg_prefix}{i}][{a_seg_prefix}{i}]" for i in range(n_segs))
+            chains.append(f"{va_inputs}concat=n={n_segs}:v=1:a=1[{v_out_label}][{a_out_label}]")
         else:
+            v_inputs = "".join(f"[{v_seg_prefix}{i}]" for i in range(n_segs))
             chains.append(f"{v_inputs}concat=n={n_segs}:v=1:a=0[{v_out_label}]")
         return chains, sum(seg_durations)
 
@@ -1035,11 +1035,11 @@ def build_xfade_filter_chains(
         else:
             out_v = f"v_grp_{g_idx}"
             out_a = f"a_grp_{g_idx}"
-            v_in = "".join(f"[{v_seg_prefix}{s}]" for s in grp_segs)
             if has_audio:
-                a_in = "".join(f"[{a_seg_prefix}{s}]" for s in grp_segs)
-                chains.append(f"{v_in}{a_in}concat=n={len(grp_segs)}:v=1:a=1[{out_v}][out_a={out_a}]" if False else f"{v_in}{a_in}concat=n={len(grp_segs)}:v=1:a=1[{out_v}][{out_a}]")
+                va_in = "".join(f"[{v_seg_prefix}{s}][{a_seg_prefix}{s}]" for s in grp_segs)
+                chains.append(f"{va_in}concat=n={len(grp_segs)}:v=1:a=1[{out_v}][{out_a}]")
             else:
+                v_in = "".join(f"[{v_seg_prefix}{s}]" for s in grp_segs)
                 chains.append(f"{v_in}concat=n={len(grp_segs)}:v=1:a=0[{out_v}]")
             grp_v_labels.append(out_v)
             grp_a_labels.append(out_a)

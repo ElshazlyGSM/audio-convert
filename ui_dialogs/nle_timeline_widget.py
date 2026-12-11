@@ -10,6 +10,7 @@ Developer: ahmed elshazly | Elshazly.gsm@gmail.com
 import copy
 import math
 import sys
+import threading
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
@@ -18,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from video_studio.arabic_support import prepare_arabic_for_rendering
 from video_studio.color_grading import is_color_neutral
 from video_studio.icons_library import ICON_PRESETS
+from video_studio.timeline_engine import extract_audio_waveform_peaks
 from video_studio.transitions import DEFAULT_TRANSITIONS_CONFIG, get_transition_info
 from video_studio.tooltip import add_tooltip
 
@@ -171,6 +173,8 @@ class DaVinciTimelinePanel(ttk.Frame):
         self._selected_ruler_kf = None            # (kt, k_kind, k_cidx, k_lt, k_chs) or None
         self.waveform_peaks: Optional[List[float]] = None
         self.waveform_duration: float = 0.0
+        self._audio_waveform_cache: Dict[str, Tuple[Optional[List[float]], float]] = {}
+        self._audio_waveform_loading: set = set()
         self.silence_intervals: Optional[List[Dict[str, Any]]] = None
 
         # Fast O(1) canvas item IDs & cached geometry for zero-lag playback/hover
@@ -2510,17 +2514,29 @@ class DaVinciTimelinePanel(ttk.Frame):
                             self._anim_hit_boxes.append(("anim_out", tkey, idx, bx0, bx1, y0 + 1, y1 - 1, s_sec, e_sec))
 
                 if ttype == "audio_item" or tkey == "A2" or tkey.startswith("AUD"):
-                    item_w = dx1 - dx0
-                    if item_w > 20:
-                        mid_y = (y0 + y1) // 2
-                        bar_step = 6
-                        num_bars = int(item_w // bar_step)
-                        for b_i in range(min(num_bars, 120)):
-                            bx = dx0 + 4 + b_i * bar_step
-                            if bx + 2 >= dx1 - 4:
-                                break
-                            bh = int((((b_i * 7 + idx * 11) % 9) + 3) * (0.6 if (y1 - y0) < 28 else 0.85))
-                            c.create_line(bx, mid_y - bh, bx, mid_y + bh, fill="#2dd4bf" if track_on else "#4b5563", width=2)
+                    audio_path = str(it.get("audio_path") or it.get("path") or "").strip()
+                    item_muted = (not track_on) or bool(it.get("muted", False)) or float(it.get("volume", 1.0)) <= 0.01
+                    peaks, wf_dur = self._get_audio_item_peaks(audio_path)
+                    cs0 = float(it.get("src_start", 0.0))
+                    c_span = max(0.05, e_sec - s_sec)
+                    wf_total = wf_dur if wf_dur > 0.1 else float(it.get("duration") or c_span)
+                    self._draw_waveform_polygon(
+                        c=c,
+                        peaks=peaks,
+                        wf_total=wf_total,
+                        x0=x0,
+                        dx0=dx0,
+                        dx1=dx1,
+                        y0=y0,
+                        y1=y1,
+                        vol_mul=min(1.5, float(it.get("volume", 1.0))),
+                        wave_fill="#4b5563" if item_muted else "#99f6e4",
+                        center_line_col="#374151" if item_muted else "#2dd4bf",
+                        cs0=cs0,
+                        c_span=c_span,
+                        full_clip_w=max(1.0, x1 - x0),
+                        pad_y=5.0,
+                    )
 
                 lbl = self._overlay_display_label(tkey, it, ar)
                 if is_full:
@@ -2660,120 +2676,52 @@ class DaVinciTimelinePanel(ttk.Frame):
                 a_fill = "#1d2922" if clip_muted else "#2c643b"
                 c.create_rectangle(a_dx0, a1_y0 + 2, a_dx1 - 1, a1_y1 - 2, fill=a_fill, outline=a_out_c, width=a_out_w)
 
-                wf_mid = (a1_y0 + a1_y1) / 2.0
-                wf_half = max(3.0, (a1_y1 - a1_y0) / 2.0 - 5.0)
                 center_line_col = "#3d5747" if clip_muted else "#5bb87e"
                 wave_fill = "#56695e" if clip_muted else "#e2faeb"
+                peaks = self.waveform_peaks
+                cs0 = float(clip.get("audio_src_start", clip["src_start"]))
+                cs1 = float(clip.get("audio_src_end", clip["src_end"]))
+                c_span = max(0.05, cs1 - cs0)
+                full_clip_w = max(1.0, ax1 - ax0)
+                vol_mul = min(1.5, float(clip.get("volume", 1.0)))
 
-                px_span = int(a_dx1 - a_dx0 - 2)
-                if px_span >= 2:
-                    peaks = self.waveform_peaks
-                    n_peaks = len(peaks) if peaks else 0
-                    cs0 = float(clip.get("audio_src_start", clip["src_start"]))
-                    cs1 = float(clip.get("audio_src_end", clip["src_end"]))
-                    c_span = max(0.05, cs1 - cs0)
-                    full_clip_w = max(1.0, ax1 - ax0)
-                    vol_mul = min(1.5, float(clip.get("volume", 1.0)))
+                sub_clips = clip.get("sub_clips")
+                sub_map = None
+                tot_tl_dur = 0.0
+                if sub_clips:
+                    sub_map = []
+                    cur_off = 0.0
+                    for sc in sub_clips:
+                        sc_s0 = float(sc.get("audio_src_start", sc["src_start"]))
+                        sc_s1 = float(sc.get("audio_src_end", sc["src_end"]))
+                        sc_spd = max(0.25, float(sc.get("speed", 1.0)))
+                        sc_dur = float(sc.get("tl_dur", (float(sc["src_end"]) - float(sc["src_start"])) / sc_spd))
+                        sub_map.append((cur_off, cur_off + sc_dur, sc_s0, sc_s1, max(0.001, sc_dur)))
+                        cur_off += sc_dur
+                    tot_tl_dur = max(0.05, cur_off)
 
-                    sub_clips = clip.get("sub_clips")
-                    sub_map = None
-                    tot_tl_dur = 0.0
-                    sc_i = 0
-                    if sub_clips:
-                        sub_map = []
-                        cur_off = 0.0
-                        for sc in sub_clips:
-                            sc_s0 = float(sc.get("audio_src_start", sc["src_start"]))
-                            sc_s1 = float(sc.get("audio_src_end", sc["src_end"]))
-                            sc_spd = max(0.25, float(sc.get("speed", 1.0)))
-                            sc_dur = float(sc.get("tl_dur", (float(sc["src_end"]) - float(sc["src_start"])) / sc_spd))
-                            sub_map.append((cur_off, cur_off + sc_dur, sc_s0, sc_s1, max(0.001, sc_dur)))
-                            cur_off += sc_dur
-                        tot_tl_dur = max(0.05, cur_off)
+                wf_dur = float(getattr(self, "waveform_duration", 0.0) or getattr(peaks, "duration", 0.0) or 0.0)
+                wf_total = wf_dur if wf_dur > 0.1 else src_total
 
-                    step_px = 1
-                    top_pts = []
-                    bot_pts = []
-
-                    wf_dur = float(getattr(self, "waveform_duration", 0.0) or getattr(peaks, "duration", 0.0) or 0.0)
-                    wf_total = wf_dur if wf_dur > 0.1 else src_total
-
-                    def _sample_peaks(t_a: float, t_b: float) -> float:
-                        if n_peaks <= 0 or wf_total <= 0:
-                            return 0.0
-                        if t_b < t_a:
-                            t_a, t_b = t_b, t_a
-                        fp0 = max(0.0, min(float(n_peaks - 1), (t_a / wf_total) * (n_peaks - 1)))
-                        fp1 = max(0.0, min(float(n_peaks - 1), (t_b / wf_total) * (n_peaks - 1)))
-                        ip0 = int(fp0)
-                        ip1 = int(fp1)
-                        if ip1 > ip0:
-                            sub = peaks[max(0, ip0): min(n_peaks, ip1 + 1)]
-                            if not sub:
-                                return 0.0
-                            mx = max(sub)
-                            if len(sub) > 6:
-                                avg = sum(sub) / len(sub)
-                                return min(1.0, 0.45 * mx + 0.55 * min(1.0, avg * 1.7))
-                            return mx
-                        if 0 <= ip0 < n_peaks:
-                            if ip0 + 1 < n_peaks:
-                                frac = fp0 - ip0
-                                return (1.0 - frac) * peaks[ip0] + frac * peaks[ip0 + 1]
-                            return peaks[ip0]
-                        return 0.0
-
-                    for bx in range(int(a_dx0 + 1), int(a_dx1 - 1), step_px):
-                        rel_frac0 = max(0.0, min(1.0, (bx - ax0) / full_clip_w))
-                        rel_frac1 = max(0.0, min(1.0, (bx + step_px - ax0) / full_clip_w))
-                        if sub_map:
-                            lt0 = rel_frac0 * tot_tl_dur
-                            lt1 = rel_frac1 * tot_tl_dur
-                            if lt1 < lt0:
-                                lt0, lt1 = lt1, lt0
-                            while sc_i + 1 < len(sub_map) and lt0 >= sub_map[sc_i][1]:
-                                sc_i += 1
-                            amp = 0.0
-                            scan_i = sc_i
-                            while scan_i < len(sub_map):
-                                off0, off1, s0, s1, s_dur = sub_map[scan_i]
-                                if off0 > lt1:
-                                    break
-                                ov0 = max(lt0, off0)
-                                ov1 = min(lt1, off1)
-                                if ov1 >= ov0:
-                                    f0 = max(0.0, min(1.0, (ov0 - off0) / s_dur))
-                                    f1 = max(0.0, min(1.0, (ov1 - off0) / s_dur))
-                                    val = _sample_peaks(s0 + f0 * (s1 - s0), s0 + f1 * (s1 - s0))
-                                    if val > amp:
-                                        amp = val
-                                if off1 >= lt1:
-                                    break
-                                scan_i += 1
-                        else:
-                            t0 = cs0 + rel_frac0 * c_span
-                            t1 = cs0 + rel_frac1 * c_span
-                            amp = _sample_peaks(t0, t1)
-
-                        amp = min(1.0, max(0.0, amp * vol_mul))
-                        if amp <= 0.001:
-                            bh = 0.0
-                        else:
-                            bh = max(1.0, min(wf_half, amp * wf_half))
-
-                        top_pts.append((bx, wf_mid - bh))
-                        bot_pts.append((bx, wf_mid + bh))
-
-                    if top_pts and bot_pts:
-                        poly_pts = []
-                        for px, py in top_pts:
-                            poly_pts.extend((px, py))
-                        for px, py in reversed(bot_pts):
-                            poly_pts.extend((px, py))
-                        c.create_polygon(poly_pts, fill=wave_fill, outline="")
-
-                    # Horizontal baseline drawn across the entire clip length
-                    c.create_line(a_dx0 + 1, wf_mid, a_dx1 - 1, wf_mid, fill=center_line_col, width=1)
+                self._draw_waveform_polygon(
+                    c=c,
+                    peaks=peaks,
+                    wf_total=wf_total,
+                    x0=ax0,
+                    dx0=a_dx0,
+                    dx1=a_dx1,
+                    y0=a1_y0,
+                    y1=a1_y1,
+                    vol_mul=vol_mul,
+                    wave_fill=wave_fill,
+                    center_line_col=center_line_col,
+                    cs0=cs0,
+                    c_span=c_span,
+                    full_clip_w=full_clip_w,
+                    sub_map=sub_map,
+                    tot_tl_dur=tot_tl_dur,
+                    pad_y=5.0,
+                )
 
                 if is_a_sel:
                     c.create_rectangle(a_dx0, a1_y0 + 2, min(a_dx1, a_dx0 + 4), a1_y1 - 2, fill="#ffffff", outline="")
@@ -3056,6 +3004,173 @@ class DaVinciTimelinePanel(ttk.Frame):
         self._cached_metrics = (tot_dur, tot_px, self.scroll_px, cw, tracks_bottom_y)
         self._update_playhead_fast()
         self._update_blade_preview_fast()
+
+    def _get_audio_item_peaks(self, audio_path: str) -> Tuple[Optional[List[float]], float]:
+        """Return cached (peaks, duration) for an external audio file, loading asynchronously on miss."""
+        if not audio_path:
+            return None, 0.0
+        try:
+            p = Path(audio_path).resolve()
+            key = str(p)
+        except Exception:
+            p = Path(audio_path)
+            key = str(audio_path)
+
+        cached = self._audio_waveform_cache.get(key)
+        if cached is not None:
+            return cached
+
+        if key not in self._audio_waveform_loading and p.is_file():
+            self._audio_waveform_loading.add(key)
+
+            def _worker():
+                peaks = None
+                wf_d = 0.0
+                try:
+                    ff_exe = None
+                    try:
+                        import convert
+                        ff_exe = str(convert.ffmpeg_executable())
+                    except Exception:
+                        ff_exe = None
+                    peaks = extract_audio_waveform_peaks(p, ffmpeg_exe=ff_exe)
+                    if peaks:
+                        wf_d = float(getattr(peaks, "duration", 0.0) or 0.0)
+                except Exception:
+                    peaks = None
+                    wf_d = 0.0
+
+                def _apply():
+                    self._audio_waveform_loading.discard(key)
+                    self._audio_waveform_cache[key] = (peaks, wf_d)
+                    if self.winfo_exists():
+                        self.redraw()
+
+                try:
+                    self.after(0, _apply)
+                except Exception:
+                    self._audio_waveform_loading.discard(key)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        return None, 0.0
+
+    @staticmethod
+    def _sample_waveform_peaks(
+        peaks: Optional[List[float]],
+        n_peaks: int,
+        wf_total: float,
+        t_a: float,
+        t_b: float,
+    ) -> float:
+        """Sample normalized peak amplitude in [t_a, t_b] across [0, wf_total]."""
+        if not peaks or n_peaks <= 0 or wf_total <= 0:
+            return 0.0
+        if t_b < t_a:
+            t_a, t_b = t_b, t_a
+        if t_b <= 0.0 or t_a >= wf_total:
+            return 0.0
+        fp0 = max(0.0, min(float(n_peaks - 1), (t_a / wf_total) * (n_peaks - 1)))
+        fp1 = max(0.0, min(float(n_peaks - 1), (t_b / wf_total) * (n_peaks - 1)))
+        ip0 = int(fp0)
+        ip1 = int(fp1)
+        if ip1 > ip0:
+            sub = peaks[max(0, ip0): min(n_peaks, ip1 + 1)]
+            if not sub:
+                return 0.0
+            mx = max(sub)
+            if len(sub) > 6:
+                avg = sum(sub) / len(sub)
+                return min(1.0, 0.45 * mx + 0.55 * min(1.0, avg * 1.7))
+            return mx
+        if 0 <= ip0 < n_peaks:
+            if ip0 + 1 < n_peaks:
+                frac = fp0 - ip0
+                return (1.0 - frac) * peaks[ip0] + frac * peaks[ip0 + 1]
+            return peaks[ip0]
+        return 0.0
+
+    def _draw_waveform_polygon(
+        self,
+        c: tk.Canvas,
+        peaks: Optional[List[float]],
+        wf_total: float,
+        x0: float,
+        dx0: float,
+        dx1: float,
+        y0: float,
+        y1: float,
+        vol_mul: float,
+        wave_fill: str,
+        center_line_col: str,
+        cs0: float = 0.0,
+        c_span: float = 0.0,
+        full_clip_w: float = 1.0,
+        sub_map: Optional[List[Tuple[float, float, float, float, float]]] = None,
+        tot_tl_dur: float = 0.0,
+        pad_y: float = 5.0,
+    ) -> None:
+        """Render a mirrored high-density audio waveform polygon and center baseline."""
+        px_span = int(dx1 - dx0 - 2)
+        if px_span < 2:
+            return
+        wf_mid = (y0 + y1) / 2.0
+        wf_half = max(3.0, (y1 - y0) / 2.0 - pad_y)
+        n_peaks = len(peaks) if peaks else 0
+
+        if n_peaks > 0 and wf_total > 0:
+            step_px = 1
+            top_pts = []
+            bot_pts = []
+            sc_i = 0
+            for bx in range(int(dx0 + 1), int(dx1 - 1), step_px):
+                rel_frac0 = max(0.0, min(1.0, (bx - x0) / full_clip_w))
+                rel_frac1 = max(0.0, min(1.0, (bx + step_px - x0) / full_clip_w))
+                if sub_map:
+                    lt0 = rel_frac0 * tot_tl_dur
+                    lt1 = rel_frac1 * tot_tl_dur
+                    if lt1 < lt0:
+                        lt0, lt1 = lt1, lt0
+                    while sc_i + 1 < len(sub_map) and lt0 >= sub_map[sc_i][1]:
+                        sc_i += 1
+                    amp = 0.0
+                    scan_i = sc_i
+                    while scan_i < len(sub_map):
+                        off0, off1, s0, s1, s_dur = sub_map[scan_i]
+                        if off0 > lt1:
+                            break
+                        ov0 = max(lt0, off0)
+                        ov1 = min(lt1, off1)
+                        if ov1 >= ov0:
+                            f0 = max(0.0, min(1.0, (ov0 - off0) / s_dur))
+                            f1 = max(0.0, min(1.0, (ov1 - off0) / s_dur))
+                            val = self._sample_waveform_peaks(
+                                peaks, n_peaks, wf_total, s0 + f0 * (s1 - s0), s0 + f1 * (s1 - s0)
+                            )
+                            if val > amp:
+                                amp = val
+                        if off1 >= lt1:
+                            break
+                        scan_i += 1
+                else:
+                    t0 = cs0 + rel_frac0 * c_span
+                    t1 = cs0 + rel_frac1 * c_span
+                    amp = self._sample_waveform_peaks(peaks, n_peaks, wf_total, t0, t1)
+
+                amp = min(1.0, max(0.0, amp * vol_mul))
+                bh = 0.0 if amp <= 0.001 else max(1.0, min(wf_half, amp * wf_half))
+                top_pts.append((bx, wf_mid - bh))
+                bot_pts.append((bx, wf_mid + bh))
+
+            if top_pts and bot_pts:
+                poly_pts = []
+                for px, py in top_pts:
+                    poly_pts.extend((px, py))
+                for px, py in reversed(bot_pts):
+                    poly_pts.extend((px, py))
+                c.create_polygon(poly_pts, fill=wave_fill, outline="")
+
+        c.create_line(dx0 + 1, wf_mid, dx1 - 1, wf_mid, fill=center_line_col, width=1)
 
     def _overlay_display_label(self, tkey: str, item: Dict[str, Any], ar: bool) -> str:
         if tkey == "A2" or tkey.startswith("AUD") or item.get("audio_path"):
@@ -3575,6 +3690,7 @@ class DaVinciTimelinePanel(ttk.Frame):
                 # Multi-item trim left or right
                 self._drag_action = "trim_multi_left" if part == "left" else "trim_multi_right"
                 self._drag_multi_trim_origins = {}
+                self._drag_multi_sub_clips = {}
                 tot_dur = self.nle.total_duration or 10.0
                 for sel_k, sel_i in self.selected_items:
                     if sel_k in ("clip", "V1_clip", "A1_clip"):
@@ -3584,6 +3700,8 @@ class DaVinciTimelinePanel(ttk.Frame):
                             e0 = float(cl["src_end"])
                             tl_s = float(cl["tl_start"])
                             self._drag_multi_trim_origins[(sel_k, sel_i)] = (s0, e0, tl_s)
+                            if cl.get("sub_clips"):
+                                self._drag_multi_sub_clips[(sel_k, sel_i)] = copy.deepcopy(cl["sub_clips"])
                     else:
                         t_list = self.nle.get_track_list(sel_k)
                         if 0 <= sel_i < len(t_list):
@@ -3616,6 +3734,7 @@ class DaVinciTimelinePanel(ttk.Frame):
                         self._drag_orig_e = float(cl["src_end"])
                         self._drag_orig_tl_s = float(cl["tl_start"])
                         self._drag_orig_audio_tl_s = float(cl.get("audio_tl_start", cl["tl_start"]))
+                    self._drag_orig_sub_clips = copy.deepcopy(cl["sub_clips"]) if cl.get("sub_clips") else None
                     if part == "left":
                         self._drag_action = "trim_clip_left"
                         self._drag_multi_origins = {("clip", j): float(self.nle.clips[j]["tl_start"]) for j in range(len(self.nle.clips))}
@@ -3647,6 +3766,79 @@ class DaVinciTimelinePanel(ttk.Frame):
             self.playhead_sec = sec
             self.redraw()
             self.on_scrub(sec, False)
+
+    @staticmethod
+    def _apply_subclips_trim(
+        orig_subs: List[Dict[str, Any]],
+        is_left: bool,
+        dt_tl: float,
+        src_max: float,
+    ) -> Tuple[List[Dict[str, Any]], float]:
+        """Trim or extend a compound clip's sub_clips list by dt_tl timeline seconds.
+
+        Returns (new_sub_clips, actual_delta_tl) where actual_delta_tl is:
+        - for is_left=True: positive when trimmed in (left edge moved right), negative when extended left.
+        - for is_left=False: positive when extended right, negative when trimmed in (right edge moved left).
+        """
+        def _subs_dur(subs: List[Dict[str, Any]]) -> float:
+            tot = 0.0
+            for s in subs:
+                spd = max(0.25, float(s.get("speed", 1.0) or 1.0))
+                tot += max(0.0, float(s["src_end"]) - float(s["src_start"])) / spd
+            return tot
+
+        orig_dur = _subs_dur(orig_subs)
+        if is_left:
+            if dt_tl >= 0.0:
+                rem = max(0.0, min(orig_dur - 0.12, dt_tl))
+                new_subs: List[Dict[str, Any]] = []
+                for i, sc in enumerate(orig_subs):
+                    sc_c = copy.deepcopy(sc)
+                    spd = max(0.25, float(sc_c.get("speed", 1.0) or 1.0))
+                    s0 = float(sc_c["src_start"])
+                    s1 = float(sc_c["src_end"])
+                    d_tl = (s1 - s0) / spd
+                    if rem > 0.0:
+                        if rem >= d_tl - 0.05 and i < len(orig_subs) - 1:
+                            rem -= d_tl
+                            continue
+                        sc_c["src_start"] = round(min(s1 - 0.12, s0 + rem * spd), 3)
+                        rem = 0.0
+                    new_subs.append(sc_c)
+                if not new_subs:
+                    new_subs = [copy.deepcopy(orig_subs[-1])]
+            else:
+                new_subs = copy.deepcopy(orig_subs)
+                spd0 = max(0.25, float(new_subs[0].get("speed", 1.0) or 1.0))
+                new_s0 = max(0.0, float(new_subs[0]["src_start"]) + dt_tl * spd0)
+                new_subs[0]["src_start"] = round(new_s0, 3)
+            actual_delta_tl = round(orig_dur - _subs_dur(new_subs), 3)
+        else:
+            if dt_tl >= 0.0:
+                new_subs = copy.deepcopy(orig_subs)
+                spd_last = max(0.25, float(new_subs[-1].get("speed", 1.0) or 1.0))
+                new_e1 = min(src_max, float(new_subs[-1]["src_end"]) + dt_tl * spd_last)
+                new_subs[-1]["src_end"] = round(new_e1, 3)
+            else:
+                rem = max(0.0, min(orig_dur - 0.12, -dt_tl))
+                rev_subs: List[Dict[str, Any]] = []
+                for i in range(len(orig_subs) - 1, -1, -1):
+                    sc_c = copy.deepcopy(orig_subs[i])
+                    spd = max(0.25, float(sc_c.get("speed", 1.0) or 1.0))
+                    s0 = float(sc_c["src_start"])
+                    s1 = float(sc_c["src_end"])
+                    d_tl = (s1 - s0) / spd
+                    if rem > 0.0:
+                        if rem >= d_tl - 0.05 and i > 0:
+                            rem -= d_tl
+                            continue
+                        sc_c["src_end"] = round(max(s0 + 0.12, s1 - rem * spd), 3)
+                        rem = 0.0
+                    rev_subs.append(sc_c)
+                new_subs = list(reversed(rev_subs)) if rev_subs else [copy.deepcopy(orig_subs[0])]
+            actual_delta_tl = round(_subs_dur(new_subs) - orig_dur, 3)
+
+        return new_subs, actual_delta_tl
 
     def _on_drag(self, event):
         if not self._drag_action or self._drag_action == "locked":
@@ -3899,17 +4091,25 @@ class DaVinciTimelinePanel(ttk.Frame):
                 if sel_k in ("clip", "V1_clip", "A1_clip"):
                     if 0 <= sel_i < len(self.nle.clips):
                         cl = self.nle.clips[sel_i]
-                        spd = max(0.25, float(cl.get("speed", 1.0)))
-                        if is_left:
-                            new_s = max(0.0, min(e0 - 0.12, s0 + snapped_dt * spd))
-                            cl["src_start"] = round(new_s, 3)
-                            if not self.nle.ripple_mode:
-                                delta_tl = (new_s - s0) / spd
-                                cl["tl_start"] = round(max(0.0, tl_s0 + delta_tl), 3)
-                        else:
+                        orig_subs = getattr(self, "_drag_multi_sub_clips", {}).get((sel_k, sel_i))
+                        if orig_subs and sel_k != "A1_clip":
                             src_max = max(1.0, float(self.nle.source_duration or tot_dur))
-                            new_e = min(src_max, max(s0 + 0.12, e0 + snapped_dt * spd))
-                            cl["src_end"] = round(new_e, 3)
+                            new_subs, actual_dt = self._apply_subclips_trim(orig_subs, is_left, snapped_dt, src_max)
+                            cl["sub_clips"] = new_subs
+                            if is_left and (not self.nle.ripple_mode or actual_dt < 0.0):
+                                cl["tl_start"] = round(max(0.0, tl_s0 + actual_dt), 3)
+                        else:
+                            spd = max(0.25, float(cl.get("speed", 1.0)))
+                            if is_left:
+                                new_s = max(0.0, min(e0 - 0.12, s0 + snapped_dt * spd))
+                                cl["src_start"] = round(new_s, 3)
+                                delta_tl = (new_s - s0) / spd
+                                if not self.nle.ripple_mode or delta_tl < 0.0:
+                                    cl["tl_start"] = round(max(0.0, tl_s0 + delta_tl), 3)
+                            else:
+                                src_max = max(1.0, float(self.nle.source_duration or tot_dur))
+                                new_e = min(src_max, max(s0 + 0.12, e0 + snapped_dt * spd))
+                                cl["src_end"] = round(new_e, 3)
                 else:
                     t_list = self.nle.get_track_list(sel_k)
                     if 0 <= sel_i < len(t_list):
@@ -3984,76 +4184,113 @@ class DaVinciTimelinePanel(ttk.Frame):
                 if not self._undo_pushed_for_drag:
                     self.nle.push_undo()
                     self._undo_pushed_for_drag = True
-                new_s = max(0.0, min(self._drag_orig_e - 0.12, self._drag_orig_s + dt_sec * spd))
-                delta_tl = (new_s - self._drag_orig_s) / spd
-                if kind == "A1_clip":
-                    cl["audio_src_start"] = round(new_s, 3)
-                    if "audio_src_end" not in cl:
-                        cl["audio_src_end"] = float(cl["src_end"])
-                    cl["audio_tl_start"] = round(max(0.0, self._drag_orig_audio_tl_s + delta_tl), 3)
-                    cl["audio_tl_dur"] = round(max(0.1, (float(cl["audio_src_end"]) - new_s) / spd), 3)
-                    self.redraw()
-                elif kind == "V1_clip":
-                    if cl.get("audio_tl_start") is None:
+                prev_end = float(self.nle.clips[idx - 1]["tl_end"]) if idx > 0 else 0.0
+                orig_subs = getattr(self, "_drag_orig_sub_clips", None)
+                if orig_subs and kind in ("clip", "V1_clip"):
+                    eff_dt = dt_sec
+                    if eff_dt < 0.0 and (self._drag_orig_tl_s + eff_dt) < prev_end:
+                        eff_dt = min(0.0, prev_end - self._drag_orig_tl_s)
+                    new_subs, delta_tl = self._apply_subclips_trim(orig_subs, True, eff_dt, src_max)
+                    if kind == "V1_clip" and cl.get("audio_tl_start") is None:
                         cl["audio_tl_start"] = float(cl["tl_start"])
                         cl["audio_tl_dur"] = float(cl.get("tl_dur", cl["src_end"] - cl["src_start"]))
                         cl["audio_src_start"] = float(cl["src_start"])
                         cl["audio_src_end"] = float(cl["src_end"])
-                    cl["src_start"] = round(new_s, 3)
-                    if not self.nle.ripple_mode:
-                        cl["tl_start"] = round(max(0.0, self._drag_orig_tl_s + delta_tl), 3)
+                    cl["sub_clips"] = new_subs
+                    if (not self.nle.ripple_mode) or (delta_tl < 0.0):
+                        cl["tl_start"] = round(max(prev_end, self._drag_orig_tl_s + delta_tl), 3)
                     self.nle.recompute_timeline(pack_gaps=False)
                     self.redraw()
-                else:  # kind == "clip"
-                    cl["src_start"] = round(new_s, 3)
-                    if cl.get("audio_tl_start") is not None:
+                else:
+                    eff_dt = dt_sec
+                    if kind in ("clip", "V1_clip") and eff_dt < 0.0 and (self._drag_orig_tl_s + eff_dt) < prev_end:
+                        eff_dt = min(0.0, prev_end - self._drag_orig_tl_s)
+                    new_s = max(0.0, min(self._drag_orig_e - 0.12, self._drag_orig_s + eff_dt * spd))
+                    delta_tl = (new_s - self._drag_orig_s) / spd
+                    if kind == "A1_clip":
                         cl["audio_src_start"] = round(new_s, 3)
+                        if "audio_src_end" not in cl:
+                            cl["audio_src_end"] = float(cl["src_end"])
                         cl["audio_tl_start"] = round(max(0.0, self._drag_orig_audio_tl_s + delta_tl), 3)
-                        cl["audio_tl_dur"] = round(max(0.1, (float(cl.get("audio_src_end", cl["src_end"])) - new_s) / spd), 3)
-                    if not self.nle.ripple_mode:
-                        cl["tl_start"] = round(max(0.0, self._drag_orig_tl_s + delta_tl), 3)
-                    self.nle.recompute_timeline(pack_gaps=False)
-                    self.redraw()
+                        cl["audio_tl_dur"] = round(max(0.1, (float(cl["audio_src_end"]) - new_s) / spd), 3)
+                        self.redraw()
+                    elif kind == "V1_clip":
+                        if cl.get("audio_tl_start") is None:
+                            cl["audio_tl_start"] = float(cl["tl_start"])
+                            cl["audio_tl_dur"] = float(cl.get("tl_dur", cl["src_end"] - cl["src_start"]))
+                            cl["audio_src_start"] = float(cl["src_start"])
+                            cl["audio_src_end"] = float(cl["src_end"])
+                        cl["src_start"] = round(new_s, 3)
+                        if (not self.nle.ripple_mode) or (delta_tl < 0.0):
+                            cl["tl_start"] = round(max(prev_end, self._drag_orig_tl_s + delta_tl), 3)
+                        self.nle.recompute_timeline(pack_gaps=False)
+                        self.redraw()
+                    else:  # kind == "clip"
+                        cl["src_start"] = round(new_s, 3)
+                        if cl.get("audio_tl_start") is not None:
+                            cl["audio_src_start"] = round(new_s, 3)
+                            cl["audio_tl_start"] = round(max(0.0, self._drag_orig_audio_tl_s + delta_tl), 3)
+                            cl["audio_tl_dur"] = round(max(0.1, (float(cl.get("audio_src_end", cl["src_end"])) - new_s) / spd), 3)
+                        if (not self.nle.ripple_mode) or (delta_tl < 0.0):
+                            cl["tl_start"] = round(max(prev_end, self._drag_orig_tl_s + delta_tl), 3)
+                        self.nle.recompute_timeline(pack_gaps=False)
+                        self.redraw()
 
             elif self._drag_action == "trim_clip_right":
                 if not self._undo_pushed_for_drag:
                     self.nle.push_undo()
                     self._undo_pushed_for_drag = True
-                new_e = max(self._drag_orig_s + 0.12, min(src_max, self._drag_orig_e + dt_sec * spd))
-                if kind == "A1_clip":
-                    cl["audio_src_end"] = round(new_e, 3)
-                    if "audio_src_start" not in cl:
-                        cl["audio_src_start"] = float(cl["src_start"])
-                    if "audio_tl_start" not in cl:
-                        cl["audio_tl_start"] = float(cl["tl_start"])
-                    cl["audio_tl_dur"] = round(max(0.1, (new_e - float(cl["audio_src_start"])) / spd), 3)
-                    self.redraw()
-                elif kind == "V1_clip":
-                    if cl.get("audio_tl_start") is None:
+                orig_subs = getattr(self, "_drag_orig_sub_clips", None)
+                if orig_subs and kind in ("clip", "V1_clip"):
+                    new_subs, delta_tl = self._apply_subclips_trim(orig_subs, False, dt_sec, src_max)
+                    if kind == "V1_clip" and cl.get("audio_tl_start") is None:
                         cl["audio_tl_start"] = float(cl["tl_start"])
                         cl["audio_tl_dur"] = float(cl.get("tl_dur", cl["src_end"] - cl["src_start"]))
                         cl["audio_src_start"] = float(cl["src_start"])
                         cl["audio_src_end"] = float(cl["src_end"])
-                    cl["src_end"] = round(new_e, 3)
+                    cl["sub_clips"] = new_subs
                     if self.nle.ripple_mode and idx < len(self.nle.clips) - 1:
-                        delta_tl = (new_e - self._drag_orig_e) / spd
                         for j in range(idx + 1, len(self.nle.clips)):
                             orig_start = self._drag_multi_origins.get(("clip", j), float(self.nle.clips[j]["tl_start"]))
                             self.nle.clips[j]["tl_start"] = round(max(0.0, orig_start + delta_tl), 3)
                     self.nle.recompute_timeline(pack_gaps=False)
                     self.redraw()
-                else:  # kind == "clip"
-                    cl["src_end"] = round(new_e, 3)
-                    if cl.get("audio_tl_start") is not None:
+                else:
+                    new_e = max(self._drag_orig_s + 0.12, min(src_max, self._drag_orig_e + dt_sec * spd))
+                    if kind == "A1_clip":
                         cl["audio_src_end"] = round(new_e, 3)
-                        cl["audio_tl_dur"] = round(max(0.1, (new_e - float(cl.get("audio_src_start", cl["src_start"]))) / spd), 3)
-                    if self.nle.ripple_mode and idx < len(self.nle.clips) - 1:
-                        delta_tl = (new_e - self._drag_orig_e) / spd
-                        for j in range(idx + 1, len(self.nle.clips)):
-                            orig_start = self._drag_multi_origins.get(("clip", j), float(self.nle.clips[j]["tl_start"]))
-                            self.nle.clips[j]["tl_start"] = round(max(0.0, orig_start + delta_tl), 3)
-                    self.nle.recompute_timeline(pack_gaps=False)
-                    self.redraw()
+                        if "audio_src_start" not in cl:
+                            cl["audio_src_start"] = float(cl["src_start"])
+                        if "audio_tl_start" not in cl:
+                            cl["audio_tl_start"] = float(cl["tl_start"])
+                        cl["audio_tl_dur"] = round(max(0.1, (new_e - float(cl["audio_src_start"])) / spd), 3)
+                        self.redraw()
+                    elif kind == "V1_clip":
+                        if cl.get("audio_tl_start") is None:
+                            cl["audio_tl_start"] = float(cl["tl_start"])
+                            cl["audio_tl_dur"] = float(cl.get("tl_dur", cl["src_end"] - cl["src_start"]))
+                            cl["audio_src_start"] = float(cl["src_start"])
+                            cl["audio_src_end"] = float(cl["src_end"])
+                        cl["src_end"] = round(new_e, 3)
+                        if self.nle.ripple_mode and idx < len(self.nle.clips) - 1:
+                            delta_tl = (new_e - self._drag_orig_e) / spd
+                            for j in range(idx + 1, len(self.nle.clips)):
+                                orig_start = self._drag_multi_origins.get(("clip", j), float(self.nle.clips[j]["tl_start"]))
+                                self.nle.clips[j]["tl_start"] = round(max(0.0, orig_start + delta_tl), 3)
+                        self.nle.recompute_timeline(pack_gaps=False)
+                        self.redraw()
+                    else:  # kind == "clip"
+                        cl["src_end"] = round(new_e, 3)
+                        if cl.get("audio_tl_start") is not None:
+                            cl["audio_src_end"] = round(new_e, 3)
+                            cl["audio_tl_dur"] = round(max(0.1, (new_e - float(cl.get("audio_src_start", cl["src_start"]))) / spd), 3)
+                        if self.nle.ripple_mode and idx < len(self.nle.clips) - 1:
+                            delta_tl = (new_e - self._drag_orig_e) / spd
+                            for j in range(idx + 1, len(self.nle.clips)):
+                                orig_start = self._drag_multi_origins.get(("clip", j), float(self.nle.clips[j]["tl_start"]))
+                                self.nle.clips[j]["tl_start"] = round(max(0.0, orig_start + delta_tl), 3)
+                        self.nle.recompute_timeline(pack_gaps=False)
+                        self.redraw()
 
             elif self._drag_action == "move_or_click_clip" and abs(dx_px) > 4:
                 if not self._undo_pushed_for_drag:

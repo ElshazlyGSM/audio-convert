@@ -861,209 +861,334 @@ def export_styled_video(
         seg_durations: List[float] = []
         calc_dur = 0.0
         cursor_tl = 0.0
-        input_idx = 0
-        seg_idx = 0
-
-        def _append_gap_segment(gap_seconds: float):
-            nonlocal seg_idx, calc_dur, cursor_tl
-            gd = round(max(0.04, float(gap_seconds)), 3)
-            chains.append(
-                f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={gd:.3f},setsar=1,format=yuv420p[v_seg_{seg_idx}]"
+        is_audio_out_nle = output_path.suffix.lower() in {".mp3", ".m4a", ".wav", ".flac", ".ogg"}
+        _can_fast_wav_nle = (
+            is_audio_out_nle
+            and has_audio
+            and not any(
+                abs(float(c.get("speed", 1.0) or 1.0) - 1.0) > 0.01
+                or bool(c.get("audio_denoise", False))
+                or (c.get("audio_tl_start") is not None)
+                for c in working_clips
             )
-            concat_inputs.append(f"[v_seg_{seg_idx}]")
-            seg_durations.append(gd)
-            if has_audio:
-                chains.append(
-                    f"anullsrc=channel_layout=stereo:sample_rate=44100,atrim=0:{gd:.3f},asetpts=PTS-STARTPTS,"
-                    f"aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a_seg_{seg_idx}]"
-                )
-                concat_inputs.append(f"[a_seg_{seg_idx}]")
-            seg_idx += 1
-            calc_dur += gd
-            cursor_tl += gd
-
-        for clip in working_clips:
-            cs0 = max(0.0, float(clip.get("src_start", 0.0)))
-            cs1 = max(cs0 + 0.08, float(clip.get("src_end", max(1.0, total_dur))))
-            raw_dur = max(0.08, cs1 - cs0)
-            spd = max(0.25, min(4.0, float(clip.get("speed", 1.0) or 1.0)))
-            vol = max(0.0, min(3.0, float(clip.get("volume", 1.0) if clip.get("volume") is not None else 1.0)))
-            muted = bool(clip.get("muted", False))
-
-            desired_tl_start = max(cursor_tl, float(clip.get("tl_start", cursor_tl)))
-            if desired_tl_start - cursor_tl >= 0.04:
-                _append_gap_segment(desired_tl_start - cursor_tl)
-
-            cmd.extend(["-ss", f"{cs0:.3f}", "-t", f"{raw_dur:.3f}", "-i", str(video_path)])
-
-            if clip.get("custom_transform", False):
-                c_vt = {
-                    "zoom": clip.get("zoom", 1.0),
-                    "pan_x": clip.get("pan_x", 0.0),
-                    "pan_y": clip.get("pan_y", 0.0),
-                    "rotation": clip.get("rotation", 0.0),
-                    "flip_h": clip.get("flip_h", False),
-                    "clamp_edges": (video_transform or {}).get("clamp_edges", True),
-                    "keyframes": list(clip.get("keyframes", []) or []),
-                }
-            else:
-                global_kfs = (video_transform or {}).get("keyframes")
-                if global_kfs:
-                    clip_tl_dur_pre = raw_dur / spd
-                    sliced_kfs = slice_keyframes_for_clip(
-                        global_kfs,
-                        clip_tl_start=desired_tl_start,
-                        clip_tl_dur=clip_tl_dur_pre,
-                        speed=spd,
-                    )
-                    c_vt = dict(video_transform or {})
-                    c_vt["keyframes"] = sliced_kfs
-                else:
-                    c_vt = video_transform
-
-            ar_str, canvas_w, canvas_h = build_aspect_ratio_filter(
-                target_ratio=aspect_ratio,
-                fit_mode=fit_mode,
-                in_w=in_w,
-                in_h=in_h,
-                input_label=f"{input_idx}:v",
-                output_label=f"v_ar_{input_idx}",
-                video_transform=c_vt,
-            )
-            chains.append(ar_str)
-
-            v_src_lbl = f"v_ar_{input_idx}"
-            if any_custom_color:
-                clip_cc = clip.get("color_config") if clip.get("custom_color", False) else color_config
-                if (
-                    isinstance(clip_cc, dict)
-                    and clip_cc.get("enabled", True)
-                    and not is_color_neutral(clip_cc)
-                ):
-                    c_filt = build_ffmpeg_color_filter(
-                        config=clip_cc,
-                        input_label=v_src_lbl,
-                        output_label=f"v_col_{input_idx}",
-                    )
-                    chains.append(c_filt)
-                    v_src_lbl = f"v_col_{input_idx}"
-
-            v_pts = "setpts=PTS-STARTPTS"
-            if abs(spd - 1.0) > 0.01:
-                v_pts += f",setpts={1.0 / spd:.5f}*PTS"
-            chains.append(f"[{v_src_lbl}]{v_pts},fps=30,setsar=1,format=yuv420p[v_seg_{seg_idx}]")
-            concat_inputs.append(f"[v_seg_{seg_idx}]")
-
-            clip_tl_dur = raw_dur / spd
-            if has_audio:
-                a_ops = ["asetpts=PTS-STARTPTS"]
-                atempo_s = _build_atempo_chain(spd)
-                if atempo_s:
-                    a_ops.append(atempo_s)
-                if muted or vol <= 0.001:
-                    a_ops.append("volume=0.0")
-                elif abs(vol - 1.0) > 0.01:
-                    a_ops.append(f"volume={vol:.3f}")
-
-                # Audio Fade In & Fade Out
-                fade_in = float(clip.get("audio_fade_in", 0.0) or 0.0)
-                fade_out = float(clip.get("audio_fade_out", 0.0) or 0.0)
-                if fade_in > 0.01:
-                    fi_dur = min(fade_in, clip_tl_dur)
-                    a_ops.append(f"afade=t=in:st=0:d={fi_dur:.3f}")
-                if fade_out > 0.01:
-                    fo_dur = min(fade_out, clip_tl_dur)
-                    fo_start = max(0.0, clip_tl_dur - fo_dur)
-                    a_ops.append(f"afade=t=out:st={fo_start:.3f}:d={fo_dur:.3f}")
-
-                # Intelligent Audio Denoise (Background noise filter)
-                if clip.get("audio_denoise", False):
-                    a_ops.append("afftdn=nf=-25")
-
-                # Audio delay/lead if unlinked audio track was shifted relative to video
-                if clip.get("audio_tl_start") is not None:
-                    a_tl_s = float(clip["audio_tl_start"])
-                    v_tl_s = float(clip.get("tl_start", desired_tl_start))
-                    diff_s = a_tl_s - v_tl_s
-                    if diff_s > 0.02:
-                        ms_del = int(round(diff_s * 1000))
-                        a_ops.append(f"adelay=delays={ms_del}|{ms_del}:all=1")
-                    elif diff_s < -0.02:
-                        lead_s = abs(diff_s)
-                        a_ops.append(f"atrim=start={lead_s:.3f},asetpts=PTS-STARTPTS")
-
-                a_ops.append("aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo")
-                chains.append(f"[{input_idx}:a]{','.join(a_ops)}[a_seg_{seg_idx}]")
-                concat_inputs.append(f"[a_seg_{seg_idx}]")
-
-            calc_dur += clip_tl_dur
-            cursor_tl += clip_tl_dur
-            seg_durations.append(clip_tl_dur)
-            input_idx += 1
-            seg_idx += 1
-
-        # Extend timeline with trailing black/silent segment if any timed overlay ends after last clip
-        max_ov_end = cursor_tl
-        for ov_list in (
-            media_overlays or [],
-            (title_config or {}).get("text_items", []) if isinstance(title_config, dict) else [],
-            logo_items or [],
-        ):
-            for ov_it in ov_list:
-                if ov_it.get("enabled", True) and not ov_it.get("full_duration", False):
-                    max_ov_end = max(max_ov_end, float(ov_it.get("end_sec", 0.0) or 0.0))
-        if max_ov_end - cursor_tl >= 0.05:
-            _append_gap_segment(max_ov_end - cursor_tl)
-
-        n_segs = seg_idx
-        if n_segs == 1:
-            chains.append("[v_seg_0]null[v_tl_base]")
-            if has_audio:
-                chains.append("[a_seg_0]anull[a_tl_base]")
-        else:
-            if transitions_config and transitions_config.get("enabled"):
-                xfade_chains, xfade_dur = build_xfade_filter_chains(
-                    n_segs=n_segs,
-                    seg_durations=seg_durations,
-                    transitions_config=transitions_config,
-                    has_audio=has_audio,
-                    v_seg_prefix="v_seg_",
-                    a_seg_prefix="a_seg_",
-                    v_out_label="v_tl_base",
-                    a_out_label="a_tl_base",
-                )
-                chains.extend(xfade_chains)
-                calc_dur = xfade_dur
-            else:
-                if has_audio:
-                    chains.append(f"{''.join(concat_inputs)}concat=n={n_segs}:v=1:a=1[v_tl_base][a_tl_base]")
-                else:
-                    chains.append(f"{''.join(concat_inputs)}concat=n={n_segs}:v=1:a=0[v_tl_base]")
-
-        cur_v = "v_tl_base"
-        cur_a = "a_tl_base" if has_audio else None
-
-        # Post-concat overlays (Color Grading, V2 Icons/Images, V3 Texts, V4 Logos, Subtitles)
-        post_chains, cur_v, _step, ov_temps = _append_post_transform_overlays(
-            cur_label=cur_v,
-            step=100,
-            canvas_w=canvas_w,
-            canvas_h=canvas_h,
-            color_config=None if any_custom_color else color_config,
-            media_overlays=media_overlays,
-            title_config=title_config,
-            logo_config=logo_config,
-            logo_items=logo_items,
-            subtitle_config=subtitle_config,
-            active_keep_intervals=None,
-            sil_mode="remove",
-            sil_speed=4,
-            t_dir=temp_dir,
-            is_ar=is_ar,
         )
-        temp_files.extend(ov_temps)
-        chains.extend(post_chains)
-        chains.append(f"[{cur_v}]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=yuv420p[outv]")
+        if _can_fast_wav_nle:
+            import wave as _wave
+            import array as _array
+
+            src_wav = temp_dir / f"src_nle_{int(time.time() * 1000)}.wav"
+            asm_wav = temp_dir / f"asm_nle_{int(time.time() * 1000)}.wav"
+            temp_files.extend([src_wav, asm_wav])
+            dec_res = subprocess.run(
+                [
+                    str(ffmpeg_exe), "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", str(video_path), "-vn", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(src_wav),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if dec_res.returncode != 0 or not src_wav.exists():
+                raise RuntimeError(f"FFmpeg audio decode failed: {dec_res.stderr}")
+
+            with _wave.open(str(src_wav), "rb") as wf_in:
+                sr = wf_in.getframerate()
+                n_ch = wf_in.getnchannels()
+                sw = wf_in.getsampwidth()
+                frame_bytes = n_ch * sw
+                n_total_frames = wf_in.getnframes()
+                with _wave.open(str(asm_wav), "wb") as wf_out:
+                    wf_out.setnchannels(n_ch)
+                    wf_out.setsampwidth(sw)
+                    wf_out.setframerate(sr)
+                    for clip in working_clips:
+                        cs0 = max(0.0, float(clip.get("src_start", 0.0)))
+                        cs1 = max(cs0 + 0.08, float(clip.get("src_end", max(1.0, total_dur))))
+                        raw_dur = max(0.08, cs1 - cs0)
+                        vol = max(0.0, min(3.0, float(clip.get("volume", 1.0) if clip.get("volume") is not None else 1.0)))
+                        muted = bool(clip.get("muted", False))
+                        desired_tl_start = max(cursor_tl, float(clip.get("tl_start", cursor_tl)))
+                        gap_s = desired_tl_start - cursor_tl
+                        if gap_s >= 0.04:
+                            gf = int(round(gap_s * sr))
+                            if gf > 0:
+                                wf_out.writeframes(b"\x00" * (gf * frame_bytes))
+                            calc_dur += gap_s
+                            cursor_tl += gap_s
+
+                        f0 = max(0, min(n_total_frames, int(round(cs0 * sr))))
+                        f1 = max(f0, min(n_total_frames, int(round(cs1 * sr))))
+                        nf = f1 - f0
+                        if nf > 0:
+                            if muted or vol <= 0.001:
+                                wf_out.writeframes(b"\x00" * (nf * frame_bytes))
+                            else:
+                                wf_in.setpos(f0)
+                                raw = wf_in.readframes(nf)
+                                fade_in = float(clip.get("audio_fade_in", 0.0) or 0.0)
+                                fade_out = float(clip.get("audio_fade_out", 0.0) or 0.0)
+                                if abs(vol - 1.0) > 0.01 or fade_in > 0.01 or fade_out > 0.01:
+                                    arr = _array.array("h")
+                                    arr.frombytes(raw)
+                                    fi_f = int(round(min(fade_in, raw_dur) * sr)) if fade_in > 0.01 else 0
+                                    fo_f = int(round(min(fade_out, raw_dur) * sr)) if fade_out > 0.01 else 0
+                                    for fi_idx in range(nf):
+                                        g = vol
+                                        if fi_f > 0 and fi_idx < fi_f:
+                                            g *= fi_idx / float(fi_f)
+                                        if fo_f > 0 and fi_idx >= (nf - fo_f):
+                                            g *= max(0, nf - 1 - fi_idx) / float(fo_f)
+                                        if abs(g - 1.0) > 0.005:
+                                            base = fi_idx * n_ch
+                                            for ch_i in range(n_ch):
+                                                v_s = int(round(arr[base + ch_i] * g))
+                                                arr[base + ch_i] = 32767 if v_s > 32767 else (-32768 if v_s < -32768 else v_s)
+                                    raw = arr.tobytes()
+                                wf_out.writeframes(raw)
+                        calc_dur += raw_dur
+                        cursor_tl += raw_dur
+
+            cmd.extend(["-i", str(asm_wav)])
+            input_idx = 1
+            cur_v = None
+            cur_a = "0:a"
+        else:
+            use_single_input_trim = is_audio_out_nle or (len(working_clips) > 150)
+            if use_single_input_trim:
+                cmd.extend(["-i", str(video_path)])
+                input_idx = 1
+            else:
+                input_idx = 0
+            seg_idx = 0
+
+            def _append_gap_segment(gap_seconds: float):
+                nonlocal seg_idx, calc_dur, cursor_tl
+                gd = round(max(0.04, float(gap_seconds)), 3)
+                if not is_audio_out_nle:
+                    chains.append(
+                        f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={gd:.3f},setsar=1,format=yuv420p[v_seg_{seg_idx}]"
+                    )
+                    concat_inputs.append(f"[v_seg_{seg_idx}]")
+                seg_durations.append(gd)
+                if has_audio:
+                    chains.append(
+                        f"anullsrc=channel_layout=stereo:sample_rate=44100,atrim=0:{gd:.3f},asetpts=PTS-STARTPTS,"
+                        f"aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a_seg_{seg_idx}]"
+                    )
+                    concat_inputs.append(f"[a_seg_{seg_idx}]")
+                seg_idx += 1
+                calc_dur += gd
+                cursor_tl += gd
+
+            for clip in working_clips:
+                cs0 = max(0.0, float(clip.get("src_start", 0.0)))
+                cs1 = max(cs0 + 0.08, float(clip.get("src_end", max(1.0, total_dur))))
+                raw_dur = max(0.08, cs1 - cs0)
+                spd = max(0.25, min(4.0, float(clip.get("speed", 1.0) or 1.0)))
+                vol = max(0.0, min(3.0, float(clip.get("volume", 1.0) if clip.get("volume") is not None else 1.0)))
+                muted = bool(clip.get("muted", False))
+
+                desired_tl_start = max(cursor_tl, float(clip.get("tl_start", cursor_tl)))
+                if desired_tl_start - cursor_tl >= 0.04:
+                    _append_gap_segment(desired_tl_start - cursor_tl)
+
+                if use_single_input_trim:
+                    cur_in_idx = 0
+                else:
+                    cmd.extend(["-ss", f"{cs0:.3f}", "-t", f"{raw_dur:.3f}", "-i", str(video_path)])
+                    cur_in_idx = input_idx
+
+                if not is_audio_out_nle:
+                    if clip.get("custom_transform", False):
+                        c_vt = {
+                            "zoom": clip.get("zoom", 1.0),
+                            "pan_x": clip.get("pan_x", 0.0),
+                            "pan_y": clip.get("pan_y", 0.0),
+                            "rotation": clip.get("rotation", 0.0),
+                            "flip_h": clip.get("flip_h", False),
+                            "clamp_edges": (video_transform or {}).get("clamp_edges", True),
+                            "keyframes": list(clip.get("keyframes", []) or []),
+                        }
+                    else:
+                        global_kfs = (video_transform or {}).get("keyframes")
+                        if global_kfs:
+                            clip_tl_dur_pre = raw_dur / spd
+                            sliced_kfs = slice_keyframes_for_clip(
+                                global_kfs,
+                                clip_tl_start=desired_tl_start,
+                                clip_tl_dur=clip_tl_dur_pre,
+                                speed=spd,
+                            )
+                            c_vt = dict(video_transform or {})
+                            c_vt["keyframes"] = sliced_kfs
+                        else:
+                            c_vt = video_transform
+
+                    if use_single_input_trim:
+                        v_in_lbl = f"v_trim_{seg_idx}"
+                        chains.append(f"[0:v]trim=start={cs0:.3f}:end={cs1:.3f},setpts=PTS-STARTPTS[{v_in_lbl}]")
+                    else:
+                        v_in_lbl = f"{cur_in_idx}:v"
+
+                    ar_str, canvas_w, canvas_h = build_aspect_ratio_filter(
+                        target_ratio=aspect_ratio,
+                        fit_mode=fit_mode,
+                        in_w=in_w,
+                        in_h=in_h,
+                        input_label=v_in_lbl,
+                        output_label=f"v_ar_{seg_idx}",
+                        video_transform=c_vt,
+                    )
+                    chains.append(ar_str)
+
+                    v_src_lbl = f"v_ar_{seg_idx}"
+                    if any_custom_color:
+                        clip_cc = clip.get("color_config") if clip.get("custom_color", False) else color_config
+                        if (
+                            isinstance(clip_cc, dict)
+                            and clip_cc.get("enabled", True)
+                            and not is_color_neutral(clip_cc)
+                        ):
+                            c_filt = build_ffmpeg_color_filter(
+                                config=clip_cc,
+                                input_label=v_src_lbl,
+                                output_label=f"v_col_{seg_idx}",
+                            )
+                            chains.append(c_filt)
+                            v_src_lbl = f"v_col_{seg_idx}"
+
+                    v_pts = "setpts=PTS-STARTPTS"
+                    if abs(spd - 1.0) > 0.01:
+                        v_pts += f",setpts={1.0 / spd:.5f}*PTS"
+                    chains.append(f"[{v_src_lbl}]{v_pts},fps=30,setsar=1,format=yuv420p[v_seg_{seg_idx}]")
+                    concat_inputs.append(f"[v_seg_{seg_idx}]")
+
+                clip_tl_dur = raw_dur / spd
+                if has_audio:
+                    a_ops = []
+                    if use_single_input_trim:
+                        a_ops.append(f"atrim=start={cs0:.3f}:end={cs1:.3f}")
+                    a_ops.append("asetpts=PTS-STARTPTS")
+                    atempo_s = _build_atempo_chain(spd)
+                    if atempo_s:
+                        a_ops.append(atempo_s)
+                    if muted or vol <= 0.001:
+                        a_ops.append("volume=0.0")
+                    elif abs(vol - 1.0) > 0.01:
+                        a_ops.append(f"volume={vol:.3f}")
+
+                    # Audio Fade In & Fade Out
+                    fade_in = float(clip.get("audio_fade_in", 0.0) or 0.0)
+                    fade_out = float(clip.get("audio_fade_out", 0.0) or 0.0)
+                    if fade_in > 0.01:
+                        fi_dur = min(fade_in, clip_tl_dur)
+                        a_ops.append(f"afade=t=in:st=0:d={fi_dur:.3f}")
+                    if fade_out > 0.01:
+                        fo_dur = min(fade_out, clip_tl_dur)
+                        fo_start = max(0.0, clip_tl_dur - fo_dur)
+                        a_ops.append(f"afade=t=out:st={fo_start:.3f}:d={fo_dur:.3f}")
+
+                    # Intelligent Audio Denoise (Background noise filter)
+                    if clip.get("audio_denoise", False):
+                        a_ops.append("afftdn=nf=-25")
+
+                    # Audio delay/lead if unlinked audio track was shifted relative to video
+                    if clip.get("audio_tl_start") is not None:
+                        a_tl_s = float(clip["audio_tl_start"])
+                        v_tl_s = float(clip.get("tl_start", desired_tl_start))
+                        diff_s = a_tl_s - v_tl_s
+                        if diff_s > 0.02:
+                            ms_del = int(round(diff_s * 1000))
+                            a_ops.append(f"adelay=delays={ms_del}|{ms_del}:all=1")
+                        elif diff_s < -0.02:
+                            lead_s = abs(diff_s)
+                            a_ops.append(f"atrim=start={lead_s:.3f},asetpts=PTS-STARTPTS")
+
+                    a_ops.append("aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo")
+                    chains.append(f"[{cur_in_idx}:a]{','.join(a_ops)}[a_seg_{seg_idx}]")
+                    concat_inputs.append(f"[a_seg_{seg_idx}]")
+
+                calc_dur += clip_tl_dur
+                cursor_tl += clip_tl_dur
+                seg_durations.append(clip_tl_dur)
+                if not use_single_input_trim:
+                    input_idx += 1
+                seg_idx += 1
+
+            # Extend timeline with trailing black/silent segment if any timed overlay ends after last clip
+            if not is_audio_out_nle:
+                max_ov_end = cursor_tl
+                for ov_list in (
+                    media_overlays or [],
+                    (title_config or {}).get("text_items", []) if isinstance(title_config, dict) else [],
+                    logo_items or [],
+                ):
+                    for ov_it in ov_list:
+                        if ov_it.get("enabled", True) and not ov_it.get("full_duration", False):
+                            max_ov_end = max(max_ov_end, float(ov_it.get("end_sec", 0.0) or 0.0))
+                if max_ov_end - cursor_tl >= 0.05:
+                    _append_gap_segment(max_ov_end - cursor_tl)
+
+            n_segs = seg_idx
+            if is_audio_out_nle:
+                if has_audio:
+                    if n_segs == 1:
+                        chains.append("[a_seg_0]anull[a_tl_base]")
+                    else:
+                        chains.append(f"{''.join(concat_inputs)}concat=n={n_segs}:v=0:a=1[a_tl_base]")
+                cur_v = None
+                cur_a = "a_tl_base" if has_audio else None
+            else:
+                if n_segs == 1:
+                    chains.append("[v_seg_0]null[v_tl_base]")
+                    if has_audio:
+                        chains.append("[a_seg_0]anull[a_tl_base]")
+                else:
+                    if transitions_config and transitions_config.get("enabled"):
+                        xfade_chains, xfade_dur = build_xfade_filter_chains(
+                            n_segs=n_segs,
+                            seg_durations=seg_durations,
+                            transitions_config=transitions_config,
+                            has_audio=has_audio,
+                            v_seg_prefix="v_seg_",
+                            a_seg_prefix="a_seg_",
+                            v_out_label="v_tl_base",
+                            a_out_label="a_tl_base",
+                        )
+                        chains.extend(xfade_chains)
+                        calc_dur = xfade_dur
+                    else:
+                        if has_audio:
+                            chains.append(f"{''.join(concat_inputs)}concat=n={n_segs}:v=1:a=1[v_tl_base][a_tl_base]")
+                        else:
+                            chains.append(f"{''.join(concat_inputs)}concat=n={n_segs}:v=1:a=0[v_tl_base]")
+
+                cur_v = "v_tl_base"
+                cur_a = "a_tl_base" if has_audio else None
+
+                # Post-concat overlays (Color Grading, V2 Icons/Images, V3 Texts, V4 Logos, Subtitles)
+                post_chains, cur_v, _step, ov_temps = _append_post_transform_overlays(
+                    cur_label=cur_v,
+                    step=100,
+                    canvas_w=canvas_w,
+                    canvas_h=canvas_h,
+                    color_config=None if any_custom_color else color_config,
+                    media_overlays=media_overlays,
+                    title_config=title_config,
+                    logo_config=logo_config,
+                    logo_items=logo_items,
+                    subtitle_config=subtitle_config,
+                    active_keep_intervals=None,
+                    sil_mode="remove",
+                    sil_speed=4,
+                    t_dir=temp_dir,
+                    is_ar=is_ar,
+                )
+                temp_files.extend(ov_temps)
+                chains.extend(post_chains)
+                chains.append(f"[{cur_v}]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=yuv420p[outv]")
 
         # Add external audio items (Track A2 / BGM / Voiceover)
         added_audio_labels = []
@@ -1206,32 +1331,41 @@ def export_styled_video(
                 title_config = copy.deepcopy(title_config)
                 title_config["text_items"] = _shift_comp_items(title_config["text_items"])
 
-        filter_complex_str, _out_w, _out_h, ov_temps = build_composite_video_filter(
-            in_w=in_w,
-            in_h=in_h,
-            aspect_ratio=aspect_ratio,
-            fit_mode=fit_mode,
-            video_transform=video_transform,
-            color_config=color_config,
-            media_overlays=media_overlays,
-            logo_config=logo_config,
-            logo_items=logo_items,
-            title_config=title_config,
-            subtitle_config=subtitle_config,
-            silence_config=active_silence_cfg,
-            temp_dir=temp_dir,
-            input_label="0:v",
-            final_output_label="outv",
-            is_ar=is_ar,
-        )
-        temp_files.extend(ov_temps)
-
+        is_audio_out_single = output_path.suffix.lower() in {".mp3", ".m4a", ".wav", ".flac", ".ogg"}
         a_filters = [f for f in (a_sil_expr, audio_enhancement_filter) if f and str(f).strip()]
         use_custom_audio_map = False
-        if has_audio and a_filters:
-            a_chain = ",".join(a_filters)
-            filter_complex_str = f"{filter_complex_str};[0:a]{a_chain}[outa]"
-            use_custom_audio_map = True
+        if is_audio_out_single:
+            if has_audio and a_filters:
+                a_chain = ",".join(a_filters)
+                filter_complex_str = f"[0:a]{a_chain}[outa]"
+                use_custom_audio_map = True
+            else:
+                filter_complex_str = ""
+        else:
+            filter_complex_str, _out_w, _out_h, ov_temps = build_composite_video_filter(
+                in_w=in_w,
+                in_h=in_h,
+                aspect_ratio=aspect_ratio,
+                fit_mode=fit_mode,
+                video_transform=video_transform,
+                color_config=color_config,
+                media_overlays=media_overlays,
+                logo_config=logo_config,
+                logo_items=logo_items,
+                title_config=title_config,
+                subtitle_config=subtitle_config,
+                silence_config=active_silence_cfg,
+                temp_dir=temp_dir,
+                input_label="0:v",
+                final_output_label="outv",
+                is_ar=is_ar,
+            )
+            temp_files.extend(ov_temps)
+
+            if has_audio and a_filters:
+                a_chain = ",".join(a_filters)
+                filter_complex_str = f"{filter_complex_str};[0:a]{a_chain}[outa]"
+                use_custom_audio_map = True
 
         calc_dur = total_dur
         if active_silence_cfg and active_silence_cfg.get("keep_intervals"):
@@ -1271,16 +1405,24 @@ def export_styled_video(
 
     is_audio_only_ext = out_ext in {".mp3", ".m4a", ".wav", ".flac", ".ogg"}
     if is_audio_only_ext:
-        filter_complex_str = filter_complex_str + ";[outv]nullsink"
+        if (not has_audio) and (not use_custom_audio_map):
+            raise RuntimeError("الملف المصدر لا يحتوي على مسار صوتي للتصدير." if is_ar else "Source file has no audio stream to export.")
+        if use_custom_audio_map:
+            if "[outv]" in filter_complex_str:
+                filter_complex_str = filter_complex_str + ";[outv]nullsink"
+        else:
+            # Never emit a video-only filtergraph with nullsink when no [outa] output exists
+            filter_complex_str = ""
 
     # Attach filter_complex (via script file if long)
-    if len(filter_complex_str) > 4500:
-        fc_script = temp_dir / f"fc_{int(time.time() * 1000)}.txt"
-        fc_script.write_text(filter_complex_str, encoding="utf-8")
-        temp_files.append(fc_script)
-        cmd.extend(["-filter_complex_script", str(fc_script)])
-    else:
-        cmd.extend(["-filter_complex", filter_complex_str])
+    if filter_complex_str and filter_complex_str.strip():
+        if len(filter_complex_str) > 2500:
+            fc_script = temp_dir / f"fc_{int(time.time() * 1000)}.txt"
+            fc_script.write_text(filter_complex_str, encoding="utf-8")
+            temp_files.append(fc_script)
+            cmd.extend(["-filter_complex_script", str(fc_script)])
+        else:
+            cmd.extend(["-filter_complex", filter_complex_str])
 
     if is_audio_only_ext:
         if use_custom_audio_map:
@@ -1346,8 +1488,14 @@ def export_styled_video(
         qsv_gq = "30" if not is_hevc else "28"
         preset_speed = "veryfast"
         audio_bitrate = "128k"
+    elif str(video_quality).startswith("Audio "):
+        _ab = str(video_quality).split(" ", 1)[1].strip()
+        if _ab in ("320k", "256k", "192k", "160k", "128k", "96k", "64k"):
+            audio_bitrate = _ab
 
     temp_part = output_path.with_name(f"{output_path.stem}_part{output_path.suffix}")
+    if len(str(temp_part)) > 245:
+        temp_part = output_path.with_name(f"_tmp_{int(time.time() * 1000)}{output_path.suffix}")
     if is_audio_only_ext:
         if out_ext == ".mp3":
             cmd.extend(["-vn", "-c:a", "libmp3lame", "-b:a", audio_bitrate, str(temp_part)])
@@ -1476,6 +1624,11 @@ def export_styled_video(
             errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        try:
+            import convert as _convert_mod
+            _convert_mod.register_active_process(proc)
+        except Exception:
+            _convert_mod = None
 
         stderr_lines = _collections.deque(maxlen=60)
         def _drain_stderr():
@@ -1487,37 +1640,50 @@ def export_styled_video(
         t_err = _threading.Thread(target=_drain_stderr, daemon=True)
         t_err.start()
 
-        while True:
-            if cancel_callback and cancel_callback():
-                try:
-                    proc.kill()
-                    proc.wait(timeout=1.0)
-                except Exception:
-                    pass
-                raise CancelledError("Export canceled by user")
+        try:
+            while True:
+                if cancel_callback and cancel_callback():
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+                    for _p in (temp_part, output_path):
+                        try:
+                            if _p and _p.exists():
+                                _p.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                    raise CancelledError("Export canceled by user")
 
-            line = proc.stdout.readline()
-            if not line:
-                if proc.poll() is not None:
-                    break
-                time.sleep(0.02)
-                continue
+                line = proc.stdout.readline()
+                if not line:
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.02)
+                    continue
 
-            line = line.strip()
-            if line.startswith("out_time_us="):
-                try:
-                    out_time_us = int(line.split("=")[1])
-                    cur_sec = out_time_us / 1_000_000.0
-                    pct = min(99, int((cur_sec / max(calc_dur, 0.1)) * 100)) if calc_dur > 0 else 50
+                line = line.strip()
+                if line.startswith("out_time_us="):
+                    try:
+                        out_time_us = int(line.split("=")[1])
+                        cur_sec = out_time_us / 1_000_000.0
+                        pct = min(99, int((cur_sec / max(calc_dur, 0.1)) * 100)) if calc_dur > 0 else 50
+                        if progress_callback:
+                            progress_callback(pct, cur_sec, calc_dur)
+                    except Exception:
+                        pass
+                elif line.startswith("progress=end"):
                     if progress_callback:
-                        progress_callback(pct, cur_sec, calc_dur)
+                        progress_callback(100, calc_dur, calc_dur)
+
+            returncode = proc.wait()
+        finally:
+            if _convert_mod is not None:
+                try:
+                    _convert_mod.unregister_active_process(proc)
                 except Exception:
                     pass
-            elif line.startswith("progress=end"):
-                if progress_callback:
-                    progress_callback(100, calc_dur, calc_dur)
-
-        returncode = proc.wait()
         if cancel_callback and cancel_callback():
             try:
                 if temp_part.exists():

@@ -270,11 +270,11 @@ class PlaybackSyncMixin:
             gain_db = 0.0
 
         # Real-time hardware Equalizer & Preamp in VLC (only updated if preset or gain changed)
-        enh_name = str(self.enhancement_var.get() if hasattr(self, "enhancement_var") else "Off").lower()
+        enh_key = self.selected_enhancement() if hasattr(self, "selected_enhancement") else "Off"
         last_enh = getattr(self, "_vlc_last_eq_enh", None)
         last_gain = getattr(self, "_vlc_last_eq_gain", None)
-        if last_enh != enh_name or last_gain != gain_db:
-            self._vlc_last_eq_enh = enh_name
+        if last_enh != enh_key or last_gain != gain_db:
+            self._vlc_last_eq_enh = enh_key
             self._vlc_last_eq_gain = gain_db
             try:
                 if vlc is not None and hasattr(vlc, "AudioEqualizer"):
@@ -282,18 +282,15 @@ class PlaybackSyncMixin:
                     preamp = max(-20.0, min(20.0, gain_db))
                     eq.set_preamp(preamp)
 
-                    if "clearer" in enh_name or "louder" in enh_name or "podcast" in enh_name or "وضوح" in enh_name:
+                    if enh_key in {"Louder and clearer", "Podcast voice", "Voice cleanup", "Auto clean all"}:
                         eq.set_amp_at_index(0, -2.0)
                         eq.set_amp_at_index(4, 3.0)
                         eq.set_amp_at_index(5, 5.0)
                         eq.set_amp_at_index(6, 4.0)
-                    elif "bass" in enh_name or "ضخام" in enh_name:
-                        eq.set_amp_at_index(0, 6.0)
-                        eq.set_amp_at_index(1, 5.0)
-                    elif "noise" in enh_name or "clean" in enh_name or "ضوضاء" in enh_name or "تنقية" in enh_name:
+                    elif enh_key in {"Noise reduction", "Strong noise cleanup"}:
                         eq.set_amp_at_index(0, -4.0)
                         eq.set_amp_at_index(9, -7.0)
-                    elif "echo" in enh_name or "صدى" in enh_name:
+                    elif enh_key == "Reduce echo":
                         eq.set_amp_at_index(0, -5.0)
                         eq.set_amp_at_index(2, -3.0)
 

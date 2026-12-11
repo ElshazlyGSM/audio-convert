@@ -106,36 +106,67 @@ class MasterExportMixin:
         cur_fk = getattr(self, "export_format_key", "same")
         self.export_format_combo_var.set(self._exp_fmt_rev.get(cur_fk, fmt_items[0][1]))
 
-        sz_items = [
-            ("Match Source", "🎯 نفس جودة وحجم المصدر" if is_ar else "🎯 Match Source (Original Size)"),
-            ("Smart Compress", "⚡ ضغط ذكي متوازن (~30 ميجا لدقيقتين)" if is_ar else "⚡ Smart Compress (Balanced Quality, ~30MB)"),
-            ("High Compress", "🗜️ ضغط قوي (~18-20 ميجا لدقيقتين)" if is_ar else "🗜️ High Compression (Small File, ~20MB)"),
-            ("Ultra Compress", "📦 ضغط فائق جداً (~12-15 ميجا - واتساب وتليجرام)" if is_ar else "📦 Ultra Compress (Smallest File, ~12-15MB)"),
-            ("Very High", "جودة فائقة (CRF 18)" if is_ar else "Ultra Quality (CRF 18)"),
-            ("High", "جودة عالية متوازنة (CRF 21)" if is_ar else "High Quality (CRF 21)"),
-            ("Medium", "جودة متوسطة مضغوطة (CRF 26)" if is_ar else "Medium Quality (CRF 26)"),
-        ]
+        is_audio_only_fmt = cur_fk in {".mp3", ".m4a", ".wav", ".flac", ".ogg"}
+        if is_audio_only_fmt:
+            sz_items = [
+                ("Audio 320k", "🎵 جودة فائقة جداً (320 kbps)" if is_ar else "🎵 Ultra Audio (320 kbps)"),
+                ("Audio 192k", "🎯 جودة عالية قياسية (192 kbps)" if is_ar else "🎯 High Standard (192 kbps)"),
+                ("Audio 160k", "🎧 جودة متوازنة (160 kbps)" if is_ar else "🎧 Balanced Quality (160 kbps)"),
+                ("Audio 128k", "⚡ ضغط ذكي (128 kbps)" if is_ar else "⚡ Smart Compress (128 kbps)"),
+                ("Audio 96k", "🗜️ ضغط قوي (96 kbps)" if is_ar else "🗜️ High Compress (96 kbps)"),
+                ("Audio 64k", "📦 أصغر حجم - واتساب (64 kbps)" if is_ar else "📦 Smallest Size (64 kbps)"),
+            ]
+            default_sk = "Audio 192k"
+        else:
+            sz_items = [
+                ("Match Source", "🎯 نفس جودة وحجم المصدر" if is_ar else "🎯 Match Source (Original Size)"),
+                ("Smart Compress", "⚡ ضغط ذكي متوازن (~30 ميجا لدقيقتين)" if is_ar else "⚡ Smart Compress (Balanced Quality, ~30MB)"),
+                ("High Compress", "🗜️ ضغط قوي (~18-20 ميجا لدقيقتين)" if is_ar else "🗜️ High Compression (Small File, ~20MB)"),
+                ("Ultra Compress", "📦 ضغط فائق جداً (~12-15 ميجا - واتساب وتليجرام)" if is_ar else "📦 Ultra Compress (Smallest File, ~12-15MB)"),
+                ("Very High", "جودة فائقة (CRF 18)" if is_ar else "Ultra Quality (CRF 18)"),
+                ("High", "جودة عالية متوازنة (CRF 21)" if is_ar else "High Quality (CRF 21)"),
+                ("Medium", "جودة متوسطة مضغوطة (CRF 26)" if is_ar else "Medium Quality (CRF 26)"),
+            ]
+            default_sk = "Match Source"
+
         self._exp_sz_map = {disp: k for k, disp in sz_items}
         self._exp_sz_rev = {k: disp for k, disp in sz_items}
         self.export_size_combo.configure(values=[disp for _, disp in sz_items])
-        cur_sk = getattr(self, "export_size_key", "Match Source")
+        cur_sk = getattr(self, "export_size_key", default_sk)
+        if cur_sk not in self._exp_sz_rev:
+            cur_sk = default_sk
+        self.export_size_key = cur_sk
         self.export_size_combo_var.set(self._exp_sz_rev.get(cur_sk, sz_items[0][1]))
 
-        # GPU / Hardware Acceleration Encoders
+        if hasattr(self, "lbl_exp_size"):
+            self.lbl_exp_size.configure(
+                text=("جودة الصوت:" if is_ar else "Audio Quality:")
+                if is_audio_only_fmt
+                else ("الضغط/الجودة:" if is_ar else "Quality/Comp:")
+            )
+
+        # GPU / Hardware Acceleration Encoders (disabled for audio-only export)
         if hasattr(self, "export_encoder_combo"):
-            is_hevc = (cur_fk == ".mp4_hevc")
-            enc_list = get_available_video_encoders(is_hevc=is_hevc)
-            self._exp_enc_map = {}
-            self._exp_enc_rev = {}
-            combo_vals = []
-            for item in enc_list:
-                disp = item["name_ar"] if is_ar else item["name_en"]
-                self._exp_enc_map[disp] = item["id"]
-                self._exp_enc_rev[item["id"]] = disp
-                combo_vals.append(disp)
-            self.export_encoder_combo.configure(values=combo_vals)
-            cur_enc = getattr(self, "export_encoder_key", "auto")
-            self.export_encoder_combo_var.set(self._exp_enc_rev.get(cur_enc, combo_vals[0] if combo_vals else "auto"))
+            if is_audio_only_fmt:
+                audio_enc_disp = "🎵 صوت فقط (MP3 LAME)" if is_ar else "🎵 Audio Only (MP3 LAME)"
+                self._exp_enc_map = {audio_enc_disp: "auto"}
+                self._exp_enc_rev = {"auto": audio_enc_disp}
+                self.export_encoder_combo.configure(values=[audio_enc_disp], state="disabled")
+                self.export_encoder_combo_var.set(audio_enc_disp)
+            else:
+                is_hevc = (cur_fk == ".mp4_hevc")
+                enc_list = get_available_video_encoders(is_hevc=is_hevc)
+                self._exp_enc_map = {}
+                self._exp_enc_rev = {}
+                combo_vals = []
+                for item in enc_list:
+                    disp = item["name_ar"] if is_ar else item["name_en"]
+                    self._exp_enc_map[disp] = item["id"]
+                    self._exp_enc_rev[item["id"]] = disp
+                    combo_vals.append(disp)
+                self.export_encoder_combo.configure(values=combo_vals, state="readonly")
+                cur_enc = getattr(self, "export_encoder_key", "auto")
+                self.export_encoder_combo_var.set(self._exp_enc_rev.get(cur_enc, combo_vals[0] if combo_vals else "auto"))
 
     def _on_export_format_or_size_changed(self, _e=None):
         old_fk = getattr(self, "export_format_key", "same")
@@ -143,7 +174,8 @@ class MasterExportMixin:
             self.export_format_key = self._exp_fmt_map.get(self.export_format_combo_var.get(), "same")
         if hasattr(self, "_exp_sz_map"):
             self.export_size_key = self._exp_sz_map.get(self.export_size_combo_var.get(), "Match Source")
-        if (old_fk == ".mp4_hevc") != (self.export_format_key == ".mp4_hevc"):
+        _audio_fmts = {".mp3", ".m4a", ".wav", ".flac", ".ogg"}
+        if (old_fk == ".mp4_hevc") != (self.export_format_key == ".mp4_hevc") or (old_fk in _audio_fmts) != (self.export_format_key in _audio_fmts):
             self._refresh_modular_export_combos()
         self._refresh_master_export_summary()
 
@@ -1809,11 +1841,29 @@ class MasterExportMixin:
                     self._last_batch_count = len(exported_results)
                     self.messages.put(f"\n[Batch Export] " + (f"تم تصدير {len(exported_results)} مقاطع بنجاح في: {out_dir}" if is_ar else f"Successfully exported {len(exported_results)} clips to: {out_dir}") + "\n")
                     self.messages.put("\n__DONE__")
+                elif self._operation_canceled() or (hasattr(self, "cancel_event") and self.cancel_event.is_set()):
+                    self.messages.put("\n[Batch Export] " + ("تم إلغاء التصدير." if is_ar else "Batch export canceled.") + "\n")
+                    self.messages.put("\n__CANCELED__")
                 else:
                     self.messages.put("\n__FAILED__")
+            except convert.CancelledError:
+                self.messages.put("\n[Batch Export] " + ("تم إلغاء التصدير." if is_ar else "Batch export canceled.") + "\n")
+                self.messages.put("\n__CANCELED__")
             except Exception as exc:
-                self.messages.put(f"\n[Batch Export] Error: {exc}\n")
-                self.messages.put("\n__FAILED__")
+                is_canceled = (
+                    self._operation_canceled()
+                    or (hasattr(self, "cancel_event") and self.cancel_event.is_set())
+                    or "cancel" in type(exc).__name__.lower()
+                    or "cancel" in str(exc).lower()
+                    or "stopped" in str(exc).lower()
+                )
+                if is_canceled:
+                    self.messages.put("\n[Batch Export] " + ("تم إلغاء التصدير." if is_ar else "Batch export canceled.") + "\n")
+                    self.messages.put("\n__CANCELED__")
+                else:
+                    self.last_error_message = str(exc)
+                    self.messages.put(f"\n[Batch Export] Error: {exc}\n")
+                    self.messages.put("\n__FAILED__")
             finally:
                 self._master_export_rendering = False
             return
@@ -1861,6 +1911,13 @@ class MasterExportMixin:
                 tag_str += f"_{convert.format_time_label(start_seconds)}_to_{convert.format_time_label(start_seconds + dur_seconds)}"
 
             name = f"{stem}{tag_str}{target_ext}"
+
+        # Guard against Windows MAX_PATH (260 chars) [WinError 206]
+        _max_name_len = max(20, 235 - len(str(out_dir)) - 1)
+        if len(name) > _max_name_len:
+            _p_tmp = Path(name)
+            _keep = max(8, _max_name_len - len(_p_tmp.suffix))
+            name = f"{_p_tmp.stem[:_keep].rstrip(' ._')}{_p_tmp.suffix}"
 
         output_path = convert.unique_output_path(out_dir / name)
 
