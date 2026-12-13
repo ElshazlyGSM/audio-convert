@@ -195,6 +195,8 @@ TRANSLATIONS = {
         "close": "Close",
         "settings_btn": "⚙️ Settings",
         "settings_title": "ClipCraft Studio — Settings & Preferences",
+        "new_project": "🆕 New Project",
+        "new_project_confirm": "Start a new project and clear the current media, timeline, branding, and project settings?",
         "check_updates": "Check for Updates",
         "checking_updates": "Checking for updates...",
         "caption_group": "Auto Caption & Speech-to-Text",
@@ -492,6 +494,8 @@ TRANSLATIONS = {
         "close": "إغلاق",
         "settings_btn": "⚙️ الإعدادات",
         "settings_title": "ClipCraft Studio — إعدادات البرنامج والتفضيلات",
+        "new_project": "🆕 مشروع جديد",
+        "new_project_confirm": "ابدأ مشروعاً جديداً ومسح الوسائط والتايم لاين والعناصر والإعدادات الخاصة بالمشروع الحالي؟",
         "check_updates": "التحقق من التحديثات",
         "checking_updates": "جاري التحقق من التحديثات...",
         "caption_group": "التفريغ الصوتي والترجمة التلقائية",
@@ -2128,6 +2132,20 @@ class SongCoverApp(
         ttk.Separator(hdr_right, orient="vertical").pack(side="right", fill="y", padx=(6, 6))
 
         # Project Management Controls (Save, Open, Recent) in Top Bar
+        self.btn_new_proj = ttk.Button(
+            hdr_right,
+            text=self.text("new_project"),
+            command=self.new_project,
+            style="Player.TButton",
+        )
+        self.btn_new_proj.pack(side="right", padx=(2, 0))
+        add_tooltip(
+            self.btn_new_proj,
+            "بدء مشروع جديد ومسح الوسائط والتايم لاين والإعدادات الخاصة بالمشروع الحالي",
+            "Start a new project and clear the current media, timeline, branding, and project settings",
+            app=self,
+        )
+
         self.btn_recent_proj = ttk.Button(
             hdr_right,
             text="🕒 الأخيرة" if is_ar else "🕒 Recent",
@@ -5165,6 +5183,8 @@ class SongCoverApp(
             self.i18n_widgets["about_button"].configure(text=self.text("about"))
         if "theme_button" in self.i18n_widgets:
             self._update_theme_button_text()
+        if hasattr(self, "btn_new_proj"):
+            self.btn_new_proj.configure(text=self.text("new_project"))
         if "dev_label" in self.i18n_widgets:
             self.i18n_widgets["dev_label"].configure(text=self.text("developer_credit"))
 
@@ -7130,6 +7150,218 @@ class SongCoverApp(
     # -------------------------------------------------------------------------
     # Project File Management (.masproj / .json) & Recent Projects
     # -------------------------------------------------------------------------
+    def new_project(self):
+        """
+        Starts a blank project and clears the current media, timeline, branding,
+        and project-specific editor settings without changing app preferences.
+        """
+        is_ar = self.language_var.get() == "العربية"
+        if not modern_askyesno(
+            self,
+            title="مشروع جديد" if is_ar else "New Project",
+            message=self.text("new_project_confirm"),
+            confirm_text="إنشاء مشروع جديد" if is_ar else "Create New Project",
+            cancel_text="إلغاء" if is_ar else "Cancel",
+            icon="🆕",
+        ):
+            return
+
+        try:
+            self.stop_playback()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "fast_preview"):
+                self.fast_preview.close()
+        except Exception:
+            pass
+
+        clear_autosave()
+        self.current_project_file = None
+        self.input_path = None
+        self.loaded_media_path = None
+        self._preview_media_path = None
+        self._cached_player_frame = None
+        self._cached_player_frame_ts = -1.0
+        self._cached_player_frame_path = None
+        self._ready_composed_video = None
+        self._player_rendered_frame_im = None
+        self._player_photo_image = None
+        self._player_logo_photo = None
+        self._overlay_photo_refs = []
+        self._overlay_pil_cache = {}
+        self.media_width = 0
+        self.media_height = 0
+        self.output_dir = DEFAULT_OUTPUT_DIR
+        self.media_files = []
+        self.media_duration = 0
+        self.nle_playhead_sec = 0.0
+        self.active_playback_clip_idx = 0
+        self.active_inspector_context = "video"
+        self.player_canvas_selected = ("clip", 0)
+
+        self._is_restoring_state = True
+        try:
+            if hasattr(self, "nle_project"):
+                self.nle_project.on_push_undo_cb = None
+                self.nle_project.reset_for_media(None, 0.0)
+                self.nle_project.on_push_undo_cb = self._on_nle_undo_pushed
+        finally:
+            self._is_restoring_state = False
+
+        self._app_undo_stack.clear()
+        self._app_redo_stack.clear()
+
+        self.video_branding_config = {
+            "aspect_ratio": "original",
+            "fit_mode": "crop",
+            "video_zoom": 1.0,
+            "video_pan_x": 0.0,
+            "video_pan_y": 0.0,
+            "video_rotation": 0.0,
+            "video_flip_h": False,
+            "video_clamp_edges": True,
+            "show_safe_grid": False,
+            "logo_enabled": False,
+            "logo_path": "",
+            "logo_position": "top_right",
+            "logo_scale": 0.15,
+            "logo_opacity": 1.0,
+            "title_enabled": False,
+            "title_text": "",
+            "title_position": "top",
+            "title_bg": "black",
+            "title_color": "white",
+            "burn_subtitles": False,
+            "remove_silence": False,
+            "davinci_fill_migrated": True,
+            "color_config": {
+                "enabled": False,
+                "brightness": 0.0,
+                "contrast": 1.0,
+                "saturation": 1.0,
+                "gamma": 1.0,
+                "temperature": 0.0,
+                "red": 0.0,
+                "green": 0.0,
+                "blue": 0.0,
+                "preset": "original",
+            },
+            "transitions_config": dict(DEFAULT_TRANSITIONS_CONFIG),
+            "video_keyframes": [],
+            "video_kf_ease": "smooth",
+        }
+        self.subtitle_style = {
+            "font_name": "Segoe UI",
+            "font_size": "26",
+            "text_color": "yellow",
+            "outline_style": "box_semi",
+            "bold": True,
+            "italic": False,
+            "position_v": "bottom",
+            "position_h": "center",
+            "margin_v": 35,
+        }
+        self.silence_config = {}
+        self.silence_preset_key = "natural"
+        self.silence_mode_key = "remove"
+        self.silence_quality_key = "original"
+        self.silence_format_key = "same"
+
+        for var_name, value in (
+            ("trim_in_sec", 0.0),
+            ("trim_out_sec", 0.0),
+            ("trim_start_var", ""),
+            ("trim_end_var", ""),
+            ("silence_noise_db_var", -35.0),
+        ):
+            attr = getattr(self, var_name, None)
+            if hasattr(attr, "set"):
+                attr.set(value)
+            elif var_name in {"trim_in_sec", "trim_out_sec"}:
+                setattr(self, var_name, value)
+
+        if hasattr(self, "trim_aspect_var"):
+            self.trim_aspect_var.set("original")
+        if hasattr(self, "trim_burn_subs_var"):
+            self.trim_burn_subs_var.set(False)
+        if hasattr(self, "trim_logo_var"):
+            self.trim_logo_var.set(False)
+        if hasattr(self, "trim_title_var"):
+            self.trim_title_var.set(False)
+        if hasattr(self, "trim_color_var"):
+            self.trim_color_var.set(False)
+        if hasattr(self, "trim_remove_silence_var"):
+            self.trim_remove_silence_var.set(False)
+        if hasattr(self, "trans_enable_var"):
+            self.trans_enable_var.set(False)
+        if hasattr(self, "custom_cover_var"):
+            self.custom_cover_var.set(False)
+        self.custom_cover_path = None
+        if hasattr(self, "custom_cover_text_var"):
+            self.custom_cover_text_var.set("")
+
+        self.source_var.set("")
+        self.output_var.set(str(self.output_dir))
+        self.loaded_filename_var.set("")
+        self.count_var.set(self.text("media_count", count=0))
+        self.video_count_var.set(self.text("video_count", count=0))
+        self.progress_var.set(self.text("processed", current=0, total=0))
+        self.timeline_var.set(0)
+        self.timeline_text_var.set("00:00 / 00:00")
+        self.status_var.set(self.text("ready"))
+        self.title(self.text("app_title"))
+
+        if hasattr(self, "davinci_timeline"):
+            self.davinci_timeline.waveform_peaks = None
+            self.davinci_timeline.waveform_duration = 0.0
+            self.davinci_timeline.silence_intervals = None
+            self.davinci_timeline.selected_ref = ("clip", 0)
+            self.davinci_timeline.set_playhead(0.0)
+            self.davinci_timeline.zoom_fit()
+            self.davinci_timeline.redraw()
+        if hasattr(self, "_sync_studio_color_controls"):
+            self._sync_studio_color_controls()
+        if hasattr(self, "_sync_transform_sliders_from_state"):
+            self._sync_transform_sliders_from_state()
+        if hasattr(self, "_update_inspector_properties"):
+            self._update_inspector_properties()
+        if hasattr(self, "_refresh_timeline_text"):
+            self._refresh_timeline_text()
+        if hasattr(self, "_refresh_master_export_summary"):
+            self._refresh_master_export_summary()
+        if hasattr(self, "_hide_playback_overlay"):
+            self._hide_playback_overlay()
+        if hasattr(self, "video_surface"):
+            try:
+                self.video_surface.place_forget()
+                self.video_surface.place(x=-9999, y=-9999, width=1, height=1)
+                self.video_surface.lower()
+            except Exception:
+                pass
+        self.studio_live_preview_mode = True
+        if hasattr(self, "_render_player_studio_canvas"):
+            self._render_player_studio_canvas()
+        if hasattr(self, "_update_run_state"):
+            self._update_run_state()
+
+        project_keys = {
+            "subtitle_style",
+            "video_branding_config",
+            "silence_config",
+            "caption_model",
+            "caption_lang",
+        }
+        self.settings = {
+            key: value for key, value in self.settings.items()
+            if key not in project_keys
+        }
+        self._save_settings()
+
+        succ_msg = "تم إنشاء مشروع جديد ومسح إعدادات المشروع القديمة." if is_ar else "A new project was created and old project settings were cleared."
+        self.status_var.set(succ_msg)
+        self._append_log(f"\n{succ_msg}\n")
+
     def save_project(self, save_as: bool = False):
         """
         Saves the current montage project, clips, overlays, branding, and color grading
